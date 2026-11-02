@@ -10,13 +10,18 @@
     flake-utils.lib.eachDefaultSystem (system:
       let pkgs = import nixpkgs { inherit system; };
       in {
-        # Reuse nixpkgs' aerc recipe verbatim, only swapping in the fork source.
-        # Guarantees filters/, stylesets/, man pages, and the wrapper come out
-        # identical to upstream. vendorHash is reused as long as go.mod/go.sum are
-        # unchanged from the pinned tag; if a patch adds a Go dep the build fails
-        # with a hash mismatch — paste the `got:` sha into an explicit
-        # `vendorHash = "sha256-...";` line here (fakeHash dance).
-        packages.default = pkgs.aerc.overrideAttrs (old: { src = self; });
+        # Bind the fork before buildGoModule constructs its dependency cache.
+        # Overriding the completed package can retain an upstream source's
+        # goModules output, including the wrong proxy/vendor cache layout.
+        # Keep the upstream install/wrapper recipe, but hash this fork's deps.
+        packages.default = pkgs.aerc.override {
+          buildGoModule = recipe: pkgs.buildGoModule (finalAttrs:
+            (if builtins.isFunction recipe then recipe finalAttrs else recipe) // {
+              src = self;
+              version = "0.21.0";
+              vendorHash = "sha256-E/DnfiHoDDNNoaNGZC/nvs8DiJ8F2+H2FzxpU7nK+bE=";
+            });
+        };
 
         # Iterate without a rebuild: nix develop → make → ./aerc
         devShells.default = pkgs.mkShell {
