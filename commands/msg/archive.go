@@ -11,6 +11,7 @@ import (
 	"git.sr.ht/~rjarry/aerc/commands"
 	"git.sr.ht/~rjarry/aerc/lib"
 	"git.sr.ht/~rjarry/aerc/lib/log"
+	"git.sr.ht/~rjarry/aerc/lib/ui"
 	"git.sr.ht/~rjarry/aerc/models"
 	"git.sr.ht/~rjarry/aerc/worker/types"
 )
@@ -158,7 +159,12 @@ func archive(msgs []*models.MessageInfo, mfs *types.MultiFileStrategy,
 				s = "%d message archived to %s"
 			}
 			app.PushStatus(fmt.Sprintf(s, len(uids), archiveDir), 10*time.Second)
-			handleDone(acct, next, store)
+			ui.QueueFunc(func() {
+				visible, ok := app.SelectedTabContent().(app.ProvidesMessage)
+				if ok && visible.Store() == store {
+					handleDone(acct, next, store)
+				}
+			})
 		}
 	}()
 	return nil
