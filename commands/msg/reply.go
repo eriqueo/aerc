@@ -59,10 +59,12 @@ func (*reply) CompleteAccount(arg string) []string {
 }
 
 func (r reply) Execute(args []string) error {
-	editHeaders := (config.Compose.EditHeaders || r.Edit) && !r.NoEdit
-
 	widget := app.SelectedTabContent().(app.ProvidesMessage)
+	return r.compose(args, widget)
+}
 
+func (r reply) compose(args []string, widget app.ProvidesMessage) error {
+	editHeaders := (config.Compose.EditHeaders || r.Edit) && !r.NoEdit
 	var acct *app.AccountView
 	var err error
 
@@ -160,7 +162,7 @@ func (r reply) Execute(args []string) error {
 		RFC822Headers: msg.RFC822Headers,
 	}
 
-	mv, isMsgViewer := app.SelectedTabContent().(*app.MessageViewer)
+	mv, isMsgViewer := widget.(*app.MessageViewer)
 
 	store := widget.Store()
 	noStore := store == nil
@@ -197,7 +199,7 @@ func (r reply) Execute(args []string) error {
 			switch {
 			case c.Sent() && c.Archive() != "" && !noStore:
 				store.Answered([]models.UID{msg.Uid}, true, nil)
-				err := archive([]*models.MessageInfo{msg}, nil, c.Archive())
+				err := archive([]*models.MessageInfo{msg}, nil, c.Archive(), widget.SelectedAccount(), store)
 				if err != nil {
 					app.PushStatus("Archive failed", 10*time.Second)
 				}

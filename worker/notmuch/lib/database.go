@@ -87,6 +87,26 @@ func (db *DB) MsgIDFromFilename(filename string) (string, error) {
 	return msg.ID(), nil
 }
 
+func (db *DB) LatestThreadMessageID(threadID string) (string, error) {
+	query, err := db.newQuery("thread:" + threadID + " and not tag:draft")
+	if err != nil {
+		return "", err
+	}
+	defer query.Close()
+	query.Sort(notmuch.SORT_NEWEST_FIRST)
+	messages, err := query.Messages()
+	if err != nil {
+		return "", err
+	}
+	defer messages.Close()
+	if !messages.Next() {
+		return "", fmt.Errorf("no visible non-draft messages in thread %s", threadID)
+	}
+	message := messages.Message()
+	defer message.Close()
+	return message.ID(), nil
+}
+
 func (db *DB) MsgIDsFromQuery(ctx context.Context, q string) ([]string, error) {
 	query, err := db.newQuery(q)
 	if err != nil {

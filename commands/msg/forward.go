@@ -64,12 +64,15 @@ func (*forward) CompleteAccount(arg string) []string {
 }
 
 func (f forward) Execute(args []string) error {
+	return f.compose(app.SelectedTabContent().(app.ProvidesMessage))
+}
+
+func (f forward) compose(widget app.ProvidesMessage) error {
 	if f.AttachAll && f.AttachFull {
 		return errors.New("Options -A and -F are mutually exclusive")
 	}
 	editHeaders := (config.Compose.EditHeaders || f.Edit) && !f.NoEdit
 
-	widget := app.SelectedTabContent().(app.ProvidesMessage)
 	var acct *app.AccountView
 	var err error
 
@@ -228,6 +231,10 @@ func (f forward) Execute(args []string) error {
 			scanner := bufio.NewScanner(reader)
 			for scanner.Scan() {
 				buf.WriteString(scanner.Text() + "\n")
+			}
+			if err := scanner.Err(); err != nil {
+				app.PushError(fmt.Sprintf("Cannot read forwarded message: %v", err))
+				return
 			}
 			original.Text = buf.String()
 

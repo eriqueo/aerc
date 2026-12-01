@@ -140,6 +140,11 @@ These commands work in any context.
 *:cd* _<directory>_
 	Changes aerc's current working directory.
 
+*:compose-thread* _<reply|forward>_ _<thread-id>_
+	Open a composer for the newest visible non-draft message in the given notmuch
+	thread. Supply the bare hexadecimal ID. Requires one loaded notmuch
+	account. The current folder and message selection are preserved.
+
 *:z* _<directory or zoxide query>_
 	Changes aerc's current working directory using zoxide. If zoxide is not on
 	*$PATH*., the command will not be registered.

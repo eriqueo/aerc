@@ -173,6 +173,17 @@ func (w *worker) handleMessage(msg types.WorkerMessage) error {
 		return w.handleFetchDirectoryThreaded(msg)
 	case *types.FetchMessageHeaders:
 		return w.handleFetchMessageHeaders(msg)
+	case *types.ResolveThreadMessage:
+		info, err := w.latestThreadMessage(msg.ThreadID)
+		if err != nil {
+			w.err(msg, err)
+		} else {
+			w.w.PostMessage(&types.ResolvedThreadMessage{
+				Message: types.RespondTo(msg), Info: info,
+			}, nil)
+		}
+		w.done(msg)
+		return nil
 	case *types.FetchMessageBodyPart:
 		return w.handleFetchMessageBodyPart(msg)
 	case *types.FetchFullMessages:
@@ -476,6 +487,18 @@ func (w *worker) msgFromUid(uid models.UID) (*Message, error) {
 		db:  w.db,
 	}
 	return msg, nil
+}
+
+func (w *worker) latestThreadMessage(threadID string) (*models.MessageInfo, error) {
+	id, err := w.db.LatestThreadMessageID(threadID)
+	if err != nil {
+		return nil, err
+	}
+	msg, err := w.msgFromUid(models.UID(id))
+	if err != nil {
+		return nil, err
+	}
+	return msg.MessageInfo()
 }
 
 func (w *worker) handleFetchMessageBodyPart(

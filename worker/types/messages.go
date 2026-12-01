@@ -149,6 +149,18 @@ type FetchMessageHeaders struct {
 	Uids    []models.UID
 }
 
+// ResolveThreadMessage asks a notmuch account for the newest visible message
+// of a thread, independently of its selected folder.
+type ResolveThreadMessage struct {
+	Message
+	ThreadID string
+}
+
+type ResolvedThreadMessage struct {
+	Message
+	Info *models.MessageInfo
+}
+
 type FetchFullMessages struct {
 	Message
 	Uids []models.UID

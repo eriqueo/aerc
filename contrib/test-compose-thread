@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Run against a built, notmuch-enabled aerc and a private synthetic mailbox.
+set -euo pipefail
+bin=$(realpath "${1:?usage: test-compose-thread /path/to/aerc}")
+root=$(cd "$(dirname "$0")/.." && pwd)
+fixture=$(mktemp -d)
+tm=(tmux -f /dev/null -S "$fixture/tmux")
+cleanup() {
+    if [[ $? != 0 && -f "$fixture/aerc.log" ]]; then tail -35 "$fixture/aerc.log" >&2; fi
+    "${tm[@]}" kill-server 2>/dev/null || true
+    rm -rf "$fixture"
+}
+trap cleanup EXIT
+export XDG_RUNTIME_DIR="$fixture/run" XDG_CONFIG_HOME="$fixture/config"
+export XDG_DATA_HOME="$fixture/data" XDG_STATE_HOME="$fixture/state"
+export XDG_CACHE_HOME="$fixture/cache" NOTMUCH_CONFIG="$fixture/notmuch"
+export TERM=xterm-256color EDITOR=vi
+umask 077
+mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/aerc" "$fixture/mail"/{Inbox,Other}/{cur,new,tmp}
+cp "$root/config/binds.conf" "$XDG_CONFIG_HOME/aerc/"
+ln -s "$root/stylesets" "$root/templates" "$XDG_CONFIG_HOME/aerc/"
+cat >"$NOTMUCH_CONFIG" <<EOF
+[database]
+path=$fixture/mail
+[user]
+name=Fixture
+primary_email=me@example.invalid
+[new]
+tags=inbox;
+EOF
+cat >"$XDG_CONFIG_HOME/aerc/accounts.conf" <<EOF
+[fixture]
+source=notmuch://$fixture/mail
+maildir-store=$fixture/mail
+from=Fixture <me@example.invalid>
+outgoing=/bin/false
+default=Other
+EOF
+printf '[general]\npgp-provider=internal\nlog-file=%s\n[compose]\nreply-to-self=false\n' "$fixture/aerc.log" >"$XDG_CONFIG_HOME/aerc/aerc.conf"
+message() {
+    local id=$1 day=$2 subject=$3 parent=${4:-} sender=${5:-$1} recipient=${6:-me}
+    {
+        printf 'From: %s <%s@example.invalid>\n' "$sender" "$sender"
+        printf 'To: %s@example.invalid\nSubject: %s\n' "$recipient" "$subject"
+        printf 'Date: %s Nov 2026 10:00:00 +0000\nMessage-ID: <%s@example.invalid>\n' "$day" "$id"
+        if [[ -n $parent ]]; then printf 'References: <%s@example.invalid>\n' "$parent"; fi
+        printf '\nBody from %s\n' "$id"
+    } >"$fixture/mail/Inbox/new/$id"
+}
+message first 10 "Original target"
+message latest 11 "Updated target" first me correspondent
+message draft 13 "Unsent draft" latest
+message unrelated 12 "Different selected thread"
+mv "$fixture/mail/Inbox/new/unrelated" "$fixture/mail/Other/new/"
+notmuch new >/dev/null
+notmuch tag +draft -- id:draft@example.invalid
+tid=$(notmuch search --output=threads id:first@example.invalid)
+wait_for_text() {
+    for _ in {1..100}; do
+        if "${tm[@]}" capture-pane -p -t fixture 2>/dev/null | rg -qF "$1"; then return; fi
+        sleep 0.1
+    done
+    "${tm[@]}" capture-pane -p -t fixture >&2 || true
+    echo "missing: $1" >&2
+    return 1
+}
+launch() {
+    "${tm[@]}" new-session -d -s fixture -x 140 -y 40 env \
+        XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" \
+        XDG_DATA_HOME="$XDG_DATA_HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" \
+        XDG_STATE_HOME="$XDG_STATE_HOME" NOTMUCH_CONFIG="$NOTMUCH_CONFIG" \
+        EDITOR="$EDITOR" "$bin" "$@"
+}
+launch
+wait_for_text "Different selected thread"
+"$bin" :compose-thread reply ffffffffffffffff
+wait_for_text 'no visible non-draft messages'
+"$bin" :compose-thread reply "${tid#thread:}"
+wait_for_text 'correspondent@example.invalid'
+wait_for_text 'Re: Updated target'
+"$bin" :compose-thread forward "${tid#thread:}"
+wait_for_text 'Fwd: Updated target'
+"${tm[@]}" kill-session -t fixture
+for action in reply forward; do
+    launch -I :compose-thread "$action" "${tid#thread:}"
+    if [[ $action == reply ]]; then
+        wait_for_text 'correspondent@example.invalid'
+        wait_for_text 'Re: Updated target'
+    else
+        wait_for_text 'Fwd: Updated target'
+    fi
+    "${tm[@]}" kill-session -t fixture
+done
+echo "Reply and forward opened the target thread's newest message over IPC and at startup."
