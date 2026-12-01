@@ -490,7 +490,7 @@ func (w *worker) msgFromUid(uid models.UID) (*Message, error) {
 }
 
 func (w *worker) latestThreadMessage(threadID string) (*models.MessageInfo, error) {
-	id, err := w.db.LatestThreadMessageID(threadID)
+	id, err := w.db.LatestThreadMessageID(threadID, w.nameQueryMap["all"])
 	if err != nil {
 		return nil, err
 	}
@@ -908,27 +908,30 @@ func (w *worker) handleMoveMessages(msg *types.MoveMessages) error {
 		mfs = *msg.MultiFileStrategy
 	}
 
-	var err error
+	var moveErr error
 	for _, uid := range msg.Uids {
 		m, err := w.msgFromUid(uid)
 		if err != nil {
-			w.w.Errorf("could not get message: %v", err)
+			moveErr = fmt.Errorf("could not get message: %w", err)
 			break
 		}
 		if err := m.Move(curDir, dest, mfs); err != nil {
-			w.w.Errorf("could not move message: %v", err)
+			moveErr = fmt.Errorf("could not move message: %w", err)
 			break
 		}
 		moved = append(moved, uid)
 	}
-	w.w.PostMessage(&types.MessagesDeleted{
-		Message: types.RespondTo(msg),
-		Uids:    moved,
-	}, nil)
-	if err == nil {
-		w.done(msg)
+	if len(moved) > 0 {
+		w.w.PostMessage(&types.MessagesDeleted{
+			Message: types.RespondTo(msg),
+			Uids:    moved,
+		}, nil)
 	}
-	return err
+	if moveErr != nil {
+		return moveErr
+	}
+	w.done(msg)
+	return nil
 }
 
 func (w *worker) handleAppendMessage(msg *types.AppendMessage) error {

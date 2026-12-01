@@ -87,8 +87,8 @@ func (db *DB) MsgIDFromFilename(filename string) (string, error) {
 	return msg.ID(), nil
 }
 
-func (db *DB) LatestThreadMessageID(threadID string) (string, error) {
-	query, err := db.newQuery("thread:" + threadID + " and not tag:draft")
+func (db *DB) LatestThreadMessageID(threadID, visibility string) (string, error) {
+	query, err := db.newQuery(AndQueries("thread:"+threadID+" and not tag:draft", visibility))
 	if err != nil {
 		return "", err
 	}

@@ -16,7 +16,7 @@ export XDG_DATA_HOME="$fixture/data" XDG_STATE_HOME="$fixture/state"
 export XDG_CACHE_HOME="$fixture/cache" NOTMUCH_CONFIG="$fixture/notmuch"
 export TERM=xterm-256color EDITOR=vi
 umask 077
-mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/aerc" "$fixture/mail"/{Inbox,Other}/{cur,new,tmp}
+mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/aerc" "$fixture/mail"/{Inbox,Other,Archive}/{cur,new,tmp}
 cp "$root/config/binds.conf" "$XDG_CONFIG_HOME/aerc/"
 ln -s "$root/stylesets" "$root/templates" "$XDG_CONFIG_HOME/aerc/"
 cat >"$NOTMUCH_CONFIG" <<EOF
@@ -28,15 +28,25 @@ primary_email=me@example.invalid
 [new]
 tags=inbox;
 EOF
+printf 'all=NOT tag:trash\n' > "$fixture/query-map"
+# Consume any test send locally. No external transport or credentials.
+cat >"$fixture/capture" <<EOF
+#!/bin/sh
+cat > "$fixture/captured-message"
+EOF
+chmod +x "$fixture/capture"
 cat >"$XDG_CONFIG_HOME/aerc/accounts.conf" <<EOF
 [fixture]
 source=notmuch://$fixture/mail
 maildir-store=$fixture/mail
 from=Fixture <me@example.invalid>
-outgoing=/bin/false
+outgoing=$fixture/capture
 default=Other
+archive=Archive
+query-map=$fixture/query-map
+multi-file-strategy=act-dir
 EOF
-printf '[general]\npgp-provider=internal\nlog-file=%s\n[compose]\nreply-to-self=false\n' "$fixture/aerc.log" >"$XDG_CONFIG_HOME/aerc/aerc.conf"
+printf '[general]\npgp-provider=internal\nlog-file=%s\n[compose]\nreply-to-self=false\neditor=true\n' "$fixture/aerc.log" >"$XDG_CONFIG_HOME/aerc/aerc.conf"
 message() {
     local id=$1 day=$2 subject=$3 parent=${4:-} sender=${5:-$1} recipient=${6:-me}
     {
@@ -50,10 +60,14 @@ message() {
 message first 10 "Original target"
 message latest 11 "Updated target" first me correspondent
 message draft 13 "Unsent draft" latest
+message discarded 14 "Trashed target" latest
 message unrelated 12 "Different selected thread"
 mv "$fixture/mail/Inbox/new/unrelated" "$fixture/mail/Other/new/"
+cp "$fixture/mail/Inbox/new/latest" "$fixture/mail/Other/new/latest-copy"
 notmuch new >/dev/null
 notmuch tag +draft -- id:draft@example.invalid
+notmuch tag +trash -- id:discarded@example.invalid
+notmuch tag +spam -- id:latest@example.invalid
 tid=$(notmuch search --output=threads id:first@example.invalid)
 wait_for_text() {
     for _ in {1..100}; do
@@ -78,6 +92,14 @@ wait_for_text 'no visible non-draft messages'
 "$bin" :compose-thread reply "${tid#thread:}"
 wait_for_text 'correspondent@example.invalid'
 wait_for_text 'Re: Updated target'
+wait_for_text 'review'
+"$bin" :send -a flat
+wait_for_text 'refusing to act on multiple files'
+test -s "$fixture/captured-message"
+rg -qi '^to:.*correspondent@example.invalid' "$fixture/captured-message"
+rg -qi '^in-reply-to:.*latest@example.invalid' "$fixture/captured-message"
+test "$(notmuch count --output=files id:latest@example.invalid)" -eq 2
+test "$(notmuch count 'folder:Archive and id:latest@example.invalid')" -eq 0
 "$bin" :compose-thread forward "${tid#thread:}"
 wait_for_text 'Fwd: Updated target'
 "${tm[@]}" kill-session -t fixture
@@ -91,4 +113,8 @@ for action in reply forward; do
     fi
     "${tm[@]}" kill-session -t fixture
 done
-echo "Reply and forward opened the target thread's newest message over IPC and at startup."
+# Without a configured all query, standalone account visibility applies.
+printf 'inbox-only=tag:inbox\n' > "$fixture/query-map"
+launch -I :compose-thread forward "${tid#thread:}"
+wait_for_text 'Fwd: Trashed target'
+echo "Thread visibility, reply and forward over IPC and at startup, and ambiguous archive refusal passed."

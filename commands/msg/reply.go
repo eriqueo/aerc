@@ -18,6 +18,7 @@ import (
 	"git.sr.ht/~rjarry/aerc/lib/log"
 	"git.sr.ht/~rjarry/aerc/lib/parse"
 	"git.sr.ht/~rjarry/aerc/models"
+	"git.sr.ht/~rjarry/aerc/worker/types"
 	"github.com/danwakefield/fnmatch"
 	"github.com/emersion/go-message/mail"
 )
@@ -60,10 +61,10 @@ func (*reply) CompleteAccount(arg string) []string {
 
 func (r reply) Execute(args []string) error {
 	widget := app.SelectedTabContent().(app.ProvidesMessage)
-	return r.compose(args, widget)
+	return r.compose(args, widget, nil)
 }
 
-func (r reply) compose(args []string, widget app.ProvidesMessage) error {
+func (r reply) compose(args []string, widget app.ProvidesMessage, archiveStrategy *types.MultiFileStrategy) error {
 	editHeaders := (config.Compose.EditHeaders || r.Edit) && !r.NoEdit
 	var acct *app.AccountView
 	var err error
@@ -199,7 +200,7 @@ func (r reply) compose(args []string, widget app.ProvidesMessage) error {
 			switch {
 			case c.Sent() && c.Archive() != "" && !noStore:
 				store.Answered([]models.UID{msg.Uid}, true, nil)
-				err := archive([]*models.MessageInfo{msg}, nil, c.Archive(), widget.SelectedAccount(), store)
+				err := archive([]*models.MessageInfo{msg}, archiveStrategy, c.Archive(), widget.SelectedAccount(), store)
 				if err != nil {
 					app.PushStatus("Archive failed", 10*time.Second)
 				}

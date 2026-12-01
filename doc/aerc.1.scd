@@ -143,7 +143,9 @@ These commands work in any context.
 *:compose-thread* _<reply|forward>_ _<thread-id>_
 	Open a composer for the newest visible non-draft message in the given notmuch
 	thread. Supply the bare hexadecimal ID. Requires one loaded notmuch
-	account. The current folder and message selection are preserved.
+	account. A configured *all* query limits visibility. The current folder
+	and message selection are preserved. When several physical copies exist,
+	send-and-archive sends the reply and reports that the archive was refused.
 
 *:z* _<directory or zoxide query>_
 	Changes aerc's current working directory using zoxide. If zoxide is not on

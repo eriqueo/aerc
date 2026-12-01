@@ -55,7 +55,10 @@ func (c composeThread) Execute([]string) error {
 			source := acct.MessageInQuery("thread:"+c.Thread, result.Info)
 			var err error
 			if c.Action == "reply" {
-				err = (reply{}).compose([]string{"reply"}, source)
+				// A thread ID identifies a message, not which physical copy
+				// to move if the user later requests send-and-archive.
+				strategy := types.Refuse
+				err = (reply{}).compose([]string{"reply"}, source, &strategy)
 			} else {
 				err = (forward{}).compose(source)
 			}
