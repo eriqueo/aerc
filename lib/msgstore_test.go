@@ -473,7 +473,8 @@ func revision(name string, list *types.DirectoryThreaded) *types.DirectoryThread
 func wantListed(t *testing.T, store *MessageStore, revision string, want ...models.UID) {
 	t.Helper()
 	got := store.Listed()
-	if uids := slices.Sorted(slices.Values(got.Uids)); got.Revision != revision ||
+	uids := slices.Sorted(slices.Values(slices.Concat(got.Uids, got.Hidden)))
+	if got.Revision != revision ||
 		!slices.Equal(slices.Compact(uids), want) {
 		t.Fatalf("listed %q at %q, want %q at %q", uids, got.Revision, want, revision)
 	}

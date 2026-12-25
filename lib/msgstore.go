@@ -881,19 +881,21 @@ func (store *MessageStore) keepRevision(revision string, partial bool) {
 }
 
 // Listing tells which mail is not a surprise to the user: the messages in Uids,
-// and others that were there when he opened the folder, at Revision. Mail that
+// those in Hidden that he saw before he set a filter, and others that were there when he opened the folder, at Revision. Mail that
 // arrived later and is not in Uids does not match the folder or the filter, and
 // nothing told him about it.
 type Listing struct {
 	Uids     []models.UID
+	Hidden   []models.UID
 	Revision string
 }
 
 func (store *MessageStore) listing() Listing {
-	if store.filter == nil {
-		return Listing{store.reported, store.since}
+	listing := Listing{Uids: store.reported, Revision: store.since}
+	if store.filter != nil {
+		listing.Hidden = store.unfiltered
 	}
-	return Listing{slices.Concat(store.reported, store.unfiltered), store.since}
+	return listing
 }
 
 // Drawn records that the list as it is now was on screen.

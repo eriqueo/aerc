@@ -246,7 +246,20 @@ func (a *action) save() error {
 		return err
 	}
 	var seen strings.Builder
-	for _, uid := range append([]models.UID{a.open}, a.listed.Uids...) {
+	if a.open != "" {
+		seen.WriteString(string(a.open) + "\n")
+	}
+	// The other rows do not matter, and there may be very many.
+	mine := make(map[models.UID]bool, len(a.uids))
+	for _, uid := range a.uids {
+		mine[uid] = true
+	}
+	for _, uid := range a.listed.Uids {
+		if mine[uid] {
+			seen.WriteString(string(uid) + "\n")
+		}
+	}
+	for _, uid := range a.listed.Hidden {
 		seen.WriteString(string(uid) + "\n")
 	}
 	if err = a.entry.Write("seen", []byte(seen.String())); err != nil {

@@ -330,8 +330,9 @@ message list, the message in the message viewer, etc).
 
 	*AERC_ACTION_DIR* is a directory for the command, with these files:
 
-	_seen_: IDs of the messages that were in the list when it was last on screen,
-	one per line. With it, the command can leave mail alone that arrived later.
+	_seen_: IDs of the messages of these conversations that were in the list when
+	it was last on screen, one per line. With it, the command can leave mail alone
+	that arrived later.
 
 	_revision_: The UUID and _lastmod_ of the notmuch database when the folder
 	was opened, or nothing with other backends. Messages that are not in _seen_

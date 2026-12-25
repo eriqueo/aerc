@@ -250,7 +250,7 @@ func TestActionTellsWhichMessagesWereListed(t *testing.T) {
 	r := newActRig(t)
 	r.do("a", "cp $AERC_ACTION_DIR/seen "+r.log()+"; echo kept one >$AERC_ACTION_DIR/notice")
 	r.finish()
-	if got := r.logged(); got != "a b c" {
+	if got := r.logged(); got != "a" {
 		t.Fatalf("seen = %q", got)
 	}
 	if got := r.notice(); !strings.Contains(got, "kept one") {
@@ -310,7 +310,7 @@ func TestLaterActionsKnowWhatEarlierOnesFound(t *testing.T) {
 	r.do("a", "printf 'old1\\nold2' >$AERC_ACTION_DIR/known")
 	r.do("a", "cp $AERC_ACTION_DIR/seen "+r.log())
 	r.finish()
-	if got := r.logged(); got != "a b c old1 old2" {
+	if got := r.logged(); got != "a old1 old2" {
 		t.Fatalf("seen = %q", got)
 	}
 }
@@ -351,6 +351,21 @@ func TestActionInTheViewerKnowsOnlyWhatWasListed(t *testing.T) {
 	a := newSafetyApp(t, "work")
 	acct := a.account("work")
 	log := filepath.Join(a.dir, "seen")
+	b := a.backends["work"]
+	// The second message answers the first, and so will the late one.
+	b.Lock()
+	b.mail[1] = safetyMessage("work-2", "second", "two\n", "In-Reply-To: <work-1@example.invalid>")
+	b.Unlock()
+	acct.Store().ResetList()
+	acct.Store().SetThreadedView(true)
+	acct.Store().Sort(nil, nil)
+	conversation := func(n int) func() bool {
+		return func() bool { return len(acct.Store().Conversation("work-1")) == n }
+	}
+	fetch := func(uids ...models.UID) { acct.Store().FetchHeaders(uids, nil) }
+	a.until("list", func() bool { return len(acct.Store().Uids()) == 3 })
+	fetch("work-1", "work-2", "work-3")
+	a.until("conversation", conversation(2))
 	open := func(uid models.UID) *app.MessageViewer {
 		acct.Store().Select(uid)
 		if err := (account.ViewMessage{}).Execute([]string{"view-message"}); err != nil {
@@ -376,13 +391,15 @@ func TestActionInTheViewerKnowsOnlyWhatWasListed(t *testing.T) {
 		return strings.Fields(string(data))
 	}
 	mv := open("work-1")
-	b := a.backends["work"]
 	a.settle()
 	b.Lock()
-	b.mail = append(b.mail, safetyMessage("late", "zed", "late\n"))
+	b.mail = append(b.mail, safetyMessage("late", "zed", "late\n",
+		"In-Reply-To: <work-1@example.invalid>"))
 	b.Unlock()
 	acct.Store().Sort(nil, nil)
 	a.until("late mail", func() bool { return len(acct.Store().Uids()) == 4 })
+	fetch("late")
+	a.until("late mail in the conversation", conversation(3))
 	if got := seen(); slices.Contains(got, "late") || !slices.Contains(got, "work-2") {
 		t.Fatalf("seen = %q, but nothing told about the late mail", got)
 	}
