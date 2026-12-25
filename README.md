@@ -125,6 +125,8 @@ priority than the XDG locations but higher than the fixed paths.
 
 ## Contributing
 
+In this fork, run `nix develop -c ./check` before merging to `main`.
+
 Anyone can contribute to aerc. Please refer to [the contribution
 guidelines](https://git.sr.ht/~rjarry/aerc/tree/master/item/CONTRIBUTING.md)
 

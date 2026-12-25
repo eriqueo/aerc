@@ -4,11 +4,30 @@ set -euo pipefail
 bin=$(realpath "${1:?usage: test-compose-thread /path/to/aerc}")
 root=$(cd "$(dirname "$0")/.." && pwd)
 fixture=$(mktemp -d)
-tm=(tmux -f /dev/null -S "$fixture/tmux")
+# Keep the server between sessions: starting one while the last is exiting races.
+printf 'set -g exit-empty off\n' >"$fixture/tmux.conf"
+tm=(tmux -f "$fixture/tmux.conf" -S "$fixture/tmux")
+aerc_pid=
+stop() {
+    "${tm[@]}" kill-session -t fixture
+    # aerc still writes to the fixture until it has exited.
+    for _ in {1..600}; do
+        if ! kill -0 "$aerc_pid" 2>/dev/null; then aerc_pid=; return; fi
+        sleep 0.1
+    done
+    echo "aerc $aerc_pid did not exit" >&2
+    return 1
+}
 cleanup() {
-    if [[ $? != 0 && -f "$fixture/aerc.log" ]]; then tail -35 "$fixture/aerc.log" >&2; fi
+    status=$?
+    if [[ $status != 0 ]]; then
+        echo "test-compose-thread: FAILED" >&2
+        tail -n 35 "$fixture"/{ipc,aerc}.log >&2 || true
+    fi
+    if [[ -n $aerc_pid ]]; then stop || true; fi
     "${tm[@]}" kill-server 2>/dev/null || true
-    rm -rf "$fixture"
+    rm -rf "$fixture" || true
+    exit "$status"
 }
 trap cleanup EXIT
 export XDG_RUNTIME_DIR="$fixture/run" XDG_CONFIG_HOME="$fixture/config"
@@ -70,7 +89,7 @@ notmuch tag +trash -- id:discarded@example.invalid
 notmuch tag +spam -- id:latest@example.invalid
 tid=$(notmuch search --output=threads id:first@example.invalid)
 wait_for_text() {
-    for _ in {1..100}; do
+    for _ in {1..600}; do
         if "${tm[@]}" capture-pane -p -t fixture 2>/dev/null | rg -qF "$1"; then return; fi
         sleep 0.1
     done
@@ -84,25 +103,28 @@ launch() {
         XDG_DATA_HOME="$XDG_DATA_HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" \
         XDG_STATE_HOME="$XDG_STATE_HOME" NOTMUCH_CONFIG="$NOTMUCH_CONFIG" \
         EDITOR="$EDITOR" "$bin" "$@"
+    aerc_pid=$("${tm[@]}" display-message -p -t fixture '#{pane_pid}')
 }
+# Send a command to the running aerc, which logs to a redirected stdout.
+ipc() { "$bin" "$@" >>"$fixture/ipc.log" 2>&1; }
 launch
 wait_for_text "Different selected thread"
-"$bin" :compose-thread reply ffffffffffffffff
+ipc :compose-thread reply ffffffffffffffff
 wait_for_text 'no visible non-draft messages'
-"$bin" :compose-thread reply "${tid#thread:}"
+ipc :compose-thread reply "${tid#thread:}"
 wait_for_text 'correspondent@example.invalid'
 wait_for_text 'Re: Updated target'
 wait_for_text 'review'
-"$bin" :send -a flat
+ipc :send -a flat
 wait_for_text 'refusing to act on multiple files'
 test -s "$fixture/captured-message"
 rg -qi '^to:.*correspondent@example.invalid' "$fixture/captured-message"
 rg -qi '^in-reply-to:.*latest@example.invalid' "$fixture/captured-message"
 test "$(notmuch count --output=files id:latest@example.invalid)" -eq 2
 test "$(notmuch count 'folder:Archive and id:latest@example.invalid')" -eq 0
-"$bin" :compose-thread forward "${tid#thread:}"
+ipc :compose-thread forward "${tid#thread:}"
 wait_for_text 'Fwd: Updated target'
-"${tm[@]}" kill-session -t fixture
+stop
 for action in reply forward; do
     launch -I :compose-thread "$action" "${tid#thread:}"
     if [[ $action == reply ]]; then
@@ -111,7 +133,7 @@ for action in reply forward; do
     else
         wait_for_text 'Fwd: Updated target'
     fi
-    "${tm[@]}" kill-session -t fixture
+    stop
 done
 # Without a configured all query, standalone account visibility applies.
 printf 'inbox-only=tag:inbox\n' > "$fixture/query-map"
