@@ -28,6 +28,9 @@ func newMailbox(t *testing.T) *mailbox {
 	m := &mailbox{t: t, root: t.TempDir()}
 	conf := filepath.Join(m.root, "notmuch-config")
 	t.Setenv("NOTMUCH_CONFIG", conf)
+	// notmuch also runs hooks from the user's home, whatever its config says.
+	t.Setenv("HOME", filepath.Join(m.root, ".home"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(m.root, ".home", "config"))
 	text := "[database]\npath=" + m.root + "\n[user]\nprimary_email=y@example.invalid\n[new]\ntags=\n"
 	if err := os.WriteFile(conf, []byte(text), 0o600); err != nil {
 		t.Fatal(err)

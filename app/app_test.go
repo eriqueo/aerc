@@ -92,11 +92,21 @@ func TestIPCHandlerUsesMainThreadQueue(t *testing.T) {
 		t.Fatal("IPC command ran outside the main loop")
 	}
 	callback()
-	if err := <-result; err != nil {
-		t.Fatal(err)
+	select {
+	case got := <-ran:
+		if got != ":archive flat" {
+			t.Fatalf("ran %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the queued IPC command never ran")
 	}
-	if got := <-ran; got != ":archive flat" {
-		t.Fatalf("ran %q", got)
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the IPC caller got no answer")
 	}
 }
 
