@@ -75,4 +75,12 @@ func TestViewerActsOnTheOpenMessage(t *testing.T) {
 	if uids, err := MarkedOrSelected(mv); err != nil || !slices.Equal(uids, []models.UID{"open"}) {
 		t.Fatalf("the viewer acts on %q (%v), want the open message", uids, err)
 	}
+
+	// G jumps to a row whose headers are not loaded yet.
+	store.Marker().ClearVisualMark()
+	store.Marker().Unmark("marked")
+	store.Select("open")
+	if uids, err := MarkedOrSelected(acct); err != nil || !slices.Equal(uids, []models.UID{"open"}) {
+		t.Fatalf("the key press on a row that is still loading was dropped: %q (%v)", uids, err)
+	}
 }

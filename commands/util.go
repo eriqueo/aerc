@@ -182,6 +182,13 @@ func MarkedOrSelected(pm app.ProvidesMessages) ([]models.UID, error) {
 		marked = expandFoldedThreads(pm, marked)
 		return marked, nil
 	}
+	if acct, ok := pm.(*app.AccountView); ok {
+		uid, err := acct.SelectedUid()
+		if err != nil {
+			return nil, err
+		}
+		return expandFoldedThreads(pm, []models.UID{uid}), nil
+	}
 	msg, err := pm.SelectedMessage()
 	if err != nil {
 		return nil, err

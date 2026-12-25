@@ -269,6 +269,22 @@ func (acct *AccountView) SelectedMessage() (*models.MessageInfo, error) {
 	return acct.ShownMessage()
 }
 
+// SelectedUid returns the message to act on even if its headers are not loaded,
+// as after a jump to the end of a long list.
+func (acct *AccountView) SelectedUid() (models.UID, error) {
+	if acct.listChanging() {
+		return "", errListChanging
+	}
+	store := acct.Store()
+	if store == nil {
+		return "", errors.New("init in progress")
+	}
+	if len(store.Uids()) == 0 {
+		return "", errors.New("no message selected")
+	}
+	return store.SelectedUid(), nil
+}
+
 // ShownMessage returns the message under the cursor, only to describe it.
 func (acct *AccountView) ShownMessage() (*models.MessageInfo, error) {
 	if acct.msglist == nil || acct.msglist.Store() == nil {

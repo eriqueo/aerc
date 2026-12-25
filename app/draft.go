@@ -311,10 +311,8 @@ func RecoverDrafts() {
 		ui.QueueFunc(func() { recoverDrafts([]*spool.Entry{entry}) })
 	})
 	recoverDrafts(left)
-	for _, entry := range busy {
-		if entry.Status() == spool.Unknown {
-			PushStatus("A mail is still being sent. The result follows.", time.Minute)
-		}
+	if busy > 0 {
+		PushStatus("A mail is still being sent. The result follows.", time.Minute)
 	}
 }
 

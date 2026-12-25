@@ -85,8 +85,8 @@ func TestRunningWorkIsHandedOverWhenItFails(t *testing.T) {
 	e.Release() // aerc is killed, the command is not
 	later := make(chan *Entry, 1)
 	left, busy := Recover("actions", func(e *Entry) { later <- e })
-	if len(left) != 0 || len(busy) != 1 {
-		t.Fatalf("left=%d busy=%d, want one that still runs", len(left), len(busy))
+	if len(left) != 0 || busy != 1 {
+		t.Fatalf("left=%d busy=%d, want one that still runs", len(left), busy)
 	}
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -122,5 +122,28 @@ func TestStatus(t *testing.T) {
 	}
 	if _, err := e.Run(nil, "true"); err != nil || e.Status() != Succeeded {
 		t.Fatalf("status %v (%v), want success", e.Status(), err)
+	}
+}
+
+// The other aerc may be forgotten in a background session. When this one
+// restarts after a crash, it must get its own draft back.
+func TestDraftOpenInAnotherAercIsNotWatched(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	e, err := Create("drafts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken := make(chan *Entry, 1)
+	if left, busy := Recover("drafts", func(e *Entry) { taken <- e }); len(left) != 0 || busy != 0 {
+		t.Fatalf("left=%d busy=%d", len(left), busy)
+	}
+	e.Release() // killed
+	select {
+	case <-taken:
+		t.Fatal("the other aerc took the draft")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if left := Orphans("drafts"); len(left) != 1 {
+		t.Fatalf("%d drafts after the restart, want 1", len(left))
 	}
 }

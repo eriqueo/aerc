@@ -104,14 +104,17 @@ func Orphans(kind string) []*Entry {
 	return found
 }
 
-// Recover returns what Orphans does. An entry that still has an owner, such as
-// a command that outlived its aerc, is handed to later if the owner goes away
-// without finishing it. later runs in its own goroutine. The entries in busy
-// are only good for reading.
-func Recover(kind string, later func(*Entry)) (found, busy []*Entry) {
+// Recover returns what Orphans does. An entry whose command is still running,
+// maybe without its aerc, is handed to later if it ends and nobody finishes the
+// entry. later runs in its own goroutine. busy is the number of such entries.
+// What another aerc has open and has not started stays with that aerc.
+func Recover(kind string, later func(*Entry)) (found []*Entry, busy int) {
 	found, owned := scan(kind)
 	for _, dir := range owned {
-		busy = append(busy, &Entry{Dir: dir})
+		if (&Entry{Dir: dir}).Status() != Unknown {
+			continue
+		}
+		busy++
 		go func() {
 			defer log.PanicHandler()
 			if e, err := lock(dir, 0); err == nil {
