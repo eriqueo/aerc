@@ -189,12 +189,16 @@ func getMaxValue(thread *Thread, uidMap map[models.UID]int) int {
 
 func SortThreadsBy(toSort []*Thread, sortBy []models.UID) {
 	// build a map from sortBy
-	uidMap := make(map[models.UID]int)
+	uidMap := make(map[models.UID]int, len(sortBy))
 	for i, uid := range sortBy {
 		uidMap[uid] = i
 	}
-	// sortslice of toSort with less function of indexing the map sortBy
-	sort.Slice(toSort, func(i, j int) bool {
-		return getMaxValue(toSort[i], uidMap) < getMaxValue(toSort[j], uidMap)
+	// walk every thread only once, not on every comparison
+	keys := make(map[*Thread]int, len(toSort))
+	for _, t := range toSort {
+		keys[t] = getMaxValue(t, uidMap)
+	}
+	sort.SliceStable(toSort, func(i, j int) bool {
+		return keys[toSort[i]] < keys[toSort[j]]
 	})
 }

@@ -13,12 +13,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"git.sr.ht/~rjarry/aerc/config"
 	"git.sr.ht/~rjarry/aerc/lib/log"
+	libnotmuch "git.sr.ht/~rjarry/aerc/lib/notmuch"
 	"git.sr.ht/~rjarry/aerc/lib/watchers"
 	"git.sr.ht/~rjarry/aerc/lib/xdg"
 	"git.sr.ht/~rjarry/aerc/models"
@@ -438,7 +440,7 @@ func (w *worker) handleFetchDirectoryContents(
 func (w *worker) handleFetchDirectoryThreaded(
 	msg *types.FetchDirectoryThreaded,
 ) error {
-	// w.currentSortCriteria = msg.SortCriteria
+	w.currentSortCriteria = msg.SortCriteria
 	err := w.emitDirectoryThreaded(msg)
 	if err != nil {
 		return err
@@ -617,7 +619,7 @@ func (w *worker) handleSearchDirectory(msg *types.SearchDirectory) error {
 	log.Debugf("search query: '%s'", search)
 	uids, err := w.uidsFromQuery(msg.Context, search)
 	if err != nil {
-		return err
+		return queryError(translate(msg.Criteria), err)
 	}
 	w.w.PostMessage(&types.SearchResults{
 		Message: types.RespondTo(msg),
@@ -672,22 +674,30 @@ func (w *worker) loadExcludeTags(
 	return excludedTags
 }
 
+// queryError explains a failed query in the words that the user typed.
+func queryError(query string, err error) error {
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	return fmt.Errorf("notmuch cannot search for %s: %w", query, err)
+}
+
 func (w *worker) emitDirectoryContents(parent types.WorkerMessage) error {
-	query := w.query
+	query, typed := w.query, w.query
 	ctx := context.Background()
 	if msg, ok := parent.(*types.FetchDirectoryContents); ok {
+		if msg.Filter != nil {
+			typed = translate(msg.Filter)
+		}
 		query = notmuch.AndQueries(query, translate(msg.Filter))
 		log.Debugf("filter query: '%s'", query)
 		ctx = msg.Context
 	}
-	uids, err := w.uidsFromQuery(ctx, query)
-	if err != nil {
-		return fmt.Errorf("could not fetch uids: %w", err)
-	}
-	sortedUids, err := w.sort(uids, w.currentSortCriteria)
-	if err != nil {
-		w.w.Errorf("error sorting directory: %v", err)
+	sortedUids, err := w.sortedUids(ctx, query, w.currentSortCriteria)
+	if errors.Is(err, context.Canceled) {
 		return err
+	} else if err != nil {
+		return queryError(typed, err)
 	}
 	w.w.PostMessage(&types.DirectoryContents{
 		Message: types.RespondTo(parent),
@@ -697,20 +707,53 @@ func (w *worker) emitDirectoryContents(parent types.WorkerMessage) error {
 }
 
 func (w *worker) emitDirectoryThreaded(parent types.WorkerMessage) error {
-	query := w.query
+	query, typed := w.query, w.query
 	ctx := context.Background()
 	threadContext := false
 	if msg, ok := parent.(*types.FetchDirectoryThreaded); ok {
+		if msg.Filter != nil {
+			typed = translate(msg.Filter)
+		}
 		query = notmuch.AndQueries(query, translate(msg.Filter))
 		log.Debugf("filter query: '%s'", query)
 		ctx = msg.Context
 		threadContext = msg.ThreadContext
 	}
-	threads, err := w.db.ThreadsFromQuery(ctx, query, threadContext)
+	criteria := w.currentSortCriteria
+	// threads come in this order from notmuch
+	sorted := len(criteria) == 0 || len(criteria) == 1 &&
+		criteria[0].Field == types.SortDate && criteria[0].Reverse
+	indexed := notmuch.IndexedSort(criteria)
+
+	var infos []*models.MessageInfo
+	var collect func(*libnotmuch.Message)
+	if !sorted && indexed {
+		collect = func(msg *libnotmuch.Message) {
+			infos = append(infos, notmuch.SortInfo(msg, criteria))
+		}
+	}
+	threads, err := w.db.ThreadsFromQuery(ctx, query, threadContext, collect)
 	if err != nil {
-		return err
+		return queryError(typed, err)
+	}
+	if !sorted {
+		var uids []models.UID
+		if indexed {
+			// same order as the flat list for messages that compare equal
+			slices.SortStableFunc(infos, func(a, b *models.MessageInfo) int {
+				return a.Envelope.Date.Compare(b.Envelope.Date)
+			})
+			uids, err = lib.Sort(infos, criteria)
+		} else {
+			uids, err = w.sortedUids(ctx, query, criteria)
+		}
+		if err != nil {
+			return err
+		}
+		types.SortThreadsBy(threads, uids)
 	}
 	w.w.PostMessage(&types.DirectoryThreaded{
+		Message: types.RespondTo(parent),
 		Threads: threads,
 	}, nil)
 	return nil
@@ -760,14 +803,38 @@ func (w *worker) emitLabelList() {
 	w.w.PostMessage(&types.LabelList{Labels: tags}, nil)
 }
 
-func (w *worker) sort(uids []models.UID,
+// sortedUids returns the UIDs of all messages that match the query, ordered by
+// the given criteria.
+func (w *worker) sortedUids(ctx context.Context, query string,
 	criteria []*types.SortCriterion,
 ) ([]models.UID, error) {
 	if len(criteria) == 0 {
-		return uids, nil
+		return w.uidsFromQuery(ctx, query)
 	}
+	if notmuch.IndexedSort(criteria) {
+		infos, err := w.db.SortInfosFromQuery(ctx, query, criteria)
+		if err != nil {
+			return nil, err
+		}
+		return lib.Sort(infos, criteria)
+	}
+	uids, err := w.uidsFromQuery(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("could not fetch uids: %w", err)
+	}
+	return w.sortFromFiles(ctx, uids, criteria)
+}
+
+// sortFromFiles sorts messages by criteria that notmuch does not index. This
+// needs to parse every message file.
+func (w *worker) sortFromFiles(ctx context.Context, uids []models.UID,
+	criteria []*types.SortCriterion,
+) ([]models.UID, error) {
 	var msgInfos []*models.MessageInfo
 	for _, uid := range uids {
+		if ctx.Err() != nil {
+			return nil, context.Canceled
+		}
 		m, err := w.msgFromUid(uid)
 		if err != nil {
 			w.w.Errorf("could not get message: %v", err)

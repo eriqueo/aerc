@@ -43,7 +43,7 @@ func (w *worker) updateDirCounts() error {
 			query := fmt.Sprintf("folder:%s", strconv.Quote(folder))
 			w.w.PostMessage(&types.DirectoryInfo{
 				Info:    w.getDirectoryInfo(name, query),
-				Refetch: w.query == query,
+				Refetch: name == w.currentQueryName,
 			}, nil)
 		}
 	}
@@ -51,14 +51,14 @@ func (w *worker) updateDirCounts() error {
 	for name, query := range w.nameQueryMap {
 		w.w.PostMessage(&types.DirectoryInfo{
 			Info:    w.getDirectoryInfo(name, query),
-			Refetch: w.query == query,
+			Refetch: name == w.currentQueryName,
 		}, nil)
 	}
 
 	for name, query := range w.dynamicNameQueryMap {
 		w.w.PostMessage(&types.DirectoryInfo{
 			Info:    w.getDirectoryInfo(name, query),
-			Refetch: w.query == query,
+			Refetch: name == w.currentQueryName,
 		}, nil)
 	}
 
