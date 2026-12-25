@@ -29,7 +29,7 @@ import (
 
 	_ "git.sr.ht/~rjarry/aerc/commands/account"
 	_ "git.sr.ht/~rjarry/aerc/commands/compose"
-	_ "git.sr.ht/~rjarry/aerc/commands/msg"
+	"git.sr.ht/~rjarry/aerc/commands/msg"
 	_ "git.sr.ht/~rjarry/aerc/commands/msgview"
 	_ "git.sr.ht/~rjarry/aerc/commands/patch"
 )
@@ -257,6 +257,8 @@ func main() {
 
 	endStartup := func() {
 		startupDone()
+		msg.ReportLostActions()
+		app.RecoverDrafts()
 		if len(opts.Command) == 0 {
 			return
 		}

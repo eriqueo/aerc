@@ -37,6 +37,7 @@ type Aerc struct {
 	simulating  int
 	statusbar   *ui.Stack
 	statusline  *StatusLine
+	notices     notices
 	pasting     bool
 	pendingKeys []config.KeyStroke
 	prompts     *ui.Stack
@@ -211,6 +212,7 @@ func (aerc *Aerc) Draw(ctx *ui.Context) {
 			aerc.dialog.Draw(ctx.Subcontext(4, h/2-2, w-8, 4))
 		}
 	}
+	aerc.drawNotices(ctx)
 	aerc.drawWhichKey(ctx)
 }
 
@@ -456,6 +458,10 @@ func (aerc *Aerc) Event(event vaxis.Event) bool {
 				return interactive.Event(event)
 			}
 			return false
+		}
+		if aerc.dismissNotice(event) {
+			ui.Invalidate()
+			return true
 		}
 		aerc.statusline.Expire()
 		// Backspace while a chord is pending walks up one level (which-key

@@ -19,6 +19,7 @@ import (
 	"git.sr.ht/~rjarry/aerc/lib/hooks"
 	"git.sr.ht/~rjarry/aerc/lib/log"
 	"git.sr.ht/~rjarry/aerc/lib/send"
+	"git.sr.ht/~rjarry/aerc/lib/ui"
 	"git.sr.ht/~rjarry/aerc/models"
 	"git.sr.ht/~rjarry/aerc/worker/types"
 	"git.sr.ht/~rjarry/go-opt/v2"
@@ -185,6 +186,7 @@ func sendHelper(composer *app.Composer, header *mail.Header, uri *url.URL, domai
 ) {
 	// we don't want to block the UI thread while we are sending
 	// so we do everything in a goroutine and hide the composer from the user
+	composer.SetSending(true)
 	app.RemoveTab(composer, false)
 	app.PushStatus("Sending...", 10*time.Second)
 
@@ -237,8 +239,12 @@ func sendHelper(composer *app.Composer, header *mail.Header, uri *url.URL, domai
 
 		err := <-failCh
 		if err != nil {
-			app.PushError(strings.ReplaceAll(err.Error(), "\n", " "))
-			app.NewTab(composer, tabName)
+			ui.QueueFunc(func() {
+				composer.SetSending(false)
+				app.PushNotice(fmt.Sprintf(
+					"NOT sent: %v. The mail is still open, nothing is lost.", err))
+				app.NewTab(composer, tabName)
+			})
 			return
 		}
 		if shouldCopy {

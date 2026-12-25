@@ -10,6 +10,7 @@ import (
 	"git.sr.ht/~rjarry/aerc/app"
 	"git.sr.ht/~rjarry/aerc/commands"
 	"git.sr.ht/~rjarry/aerc/config"
+	"git.sr.ht/~rjarry/aerc/lib/xdg"
 )
 
 type Recover struct {
@@ -40,9 +41,10 @@ func (Recover) Options() string {
 }
 
 func (*Recover) CompleteFile(arg string) []string {
-	// file name of temp file is hard-coded in the NewComposer() function
+	// Drafts of a killed aerc reopen by themselves at the next start. This
+	// remains for one that could not be reopened.
 	files, err := filepath.Glob(
-		filepath.Join(os.TempDir(), "aerc-compose-*.eml"),
+		xdg.StatePath("aerc", "drafts", "*", "aerc-compose.eml"),
 	)
 	if err != nil {
 		return nil

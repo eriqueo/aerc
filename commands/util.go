@@ -163,6 +163,15 @@ func listDir(path string, hidden bool) []string {
 // MarkedOrSelected returns either all marked messages if any are marked or the
 // selected message instead
 func MarkedOrSelected(pm app.ProvidesMessages) ([]models.UID, error) {
+	if mv, ok := pm.(*app.MessageViewer); ok {
+		// The message on screen is what an open viewer acts on, not marks
+		// left behind in a list that is out of sight.
+		msg, err := mv.SelectedMessage()
+		if err != nil {
+			return nil, err
+		}
+		return []models.UID{msg.Uid}, nil
+	}
 	// marked has priority over the selected message
 	marked, err := pm.MarkedMessages()
 	if err != nil {

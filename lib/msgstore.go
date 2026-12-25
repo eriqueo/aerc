@@ -34,6 +34,12 @@ type MessageStore struct {
 	uids    []models.UID
 	threads []*types.Thread
 
+	// The folder as the backend reported it, before the messages hidden by a
+	// pending action were taken out. See Withhold.
+	reported []models.UID
+	withheld map[models.UID]any
+	settled  map[models.UID]any
+
 	// Visible UIDs
 	scrollOffset int
 	scrollLen    int
@@ -199,13 +205,10 @@ func (store *MessageStore) FetchFull(uids []models.UID, cb func(*types.FullMessa
 		if _, ok := store.pendingBodies[uid]; !ok {
 			toFetch = append(toFetch, uid)
 			store.pendingBodies[uid] = nil
-			if cb != nil {
-				if list, ok := store.bodyCallbacks[uid]; ok {
-					store.bodyCallbacks[uid] = append(list, cb)
-				} else {
-					store.bodyCallbacks[uid] = []func(*types.FullMessage){cb}
-				}
-			}
+		}
+		// Also when the body is already on its way for someone else.
+		if cb != nil {
+			store.bodyCallbacks[uid] = append(store.bodyCallbacks[uid], cb)
 		}
 	}
 	if len(toFetch) > 0 {
@@ -281,7 +284,18 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 			}
 		}
 		store.Messages = newMap
-		store.uids = msg.Uids
+		for uid := range store.settled {
+			delete(store.withheld, uid)
+		}
+		store.settled = nil
+		store.reported = msg.Uids
+		store.uids = store.present(msg.Uids)
+		if directoryChange {
+			// Rows moved: keep the cursor on its message, not its position.
+			store.threadsMutex.Lock()
+			store.threadCallback = nil
+			store.threadsMutex.Unlock()
+		}
 		if store.threadedView {
 			store.runThreadBuilderNow()
 		}
@@ -376,6 +390,11 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 			uids = append(uids, uid)
 		}
 		store.uids = uids
+		store.reported = slices.DeleteFunc(slices.Clone(store.reported),
+			func(uid models.UID) bool {
+				_, deleted := toDelete[uid]
+				return deleted
+			})
 		if len(uids) == 0 {
 			store.Select(MagicUid)
 		}
@@ -627,6 +646,100 @@ func (store *MessageStore) Delete(uids []models.UID, mfs *types.MultiFileStrateg
 			}
 			cb(msg)
 		})
+}
+
+// Conversation returns the UIDs of all known messages in the thread of uid.
+func (store *MessageStore) Conversation(uid models.UID) []models.UID {
+	thread, err := store.Thread(uid)
+	if err != nil || thread == nil {
+		return []models.UID{uid}
+	}
+	for thread.Parent != nil {
+		thread = thread.Parent
+	}
+	var uids []models.UID
+	_ = thread.Walk(func(t *types.Thread, _ int, _ error) error {
+		if _, known := store.Messages[t.Uid]; known {
+			uids = append(uids, t.Uid)
+		}
+		return nil
+	})
+	if !slices.Contains(uids, uid) {
+		uids = append(uids, uid)
+	}
+	return uids
+}
+
+// Withhold takes messages out of the list while an action on them is pending.
+// The cursor moves to the next message that stays. Release brings them back.
+func (store *MessageStore) Withhold(uids []models.UID) {
+	if store.withheld == nil {
+		store.withheld = make(map[models.UID]any)
+	}
+	for _, uid := range uids {
+		store.withheld[uid] = nil
+	}
+	if _, hidden := store.withheld[store.SelectedUid()]; hidden {
+		shown := store.Uids()
+		next := MagicUid
+		cursor := store.SelectedIndex()
+		for i, uid := range shown {
+			if _, hidden := store.withheld[uid]; hidden {
+				continue
+			}
+			next = uid // the last one before the cursor, else the first after
+			if i > cursor {
+				break
+			}
+		}
+		store.Select(next)
+	}
+	store.showPresent()
+}
+
+// Release shows withheld messages again, unless they left the folder.
+func (store *MessageStore) Release(uids []models.UID) {
+	for _, uid := range uids {
+		delete(store.withheld, uid)
+	}
+	store.showPresent()
+}
+
+// Settle releases messages at the next refresh of the folder.
+func (store *MessageStore) Settle(uids []models.UID) {
+	if store.settled == nil {
+		store.settled = make(map[models.UID]any)
+	}
+	for _, uid := range uids {
+		store.settled[uid] = nil
+	}
+}
+
+func (store *MessageStore) present(uids []models.UID) []models.UID {
+	if len(store.withheld) == 0 {
+		return uids
+	}
+	shown := make([]models.UID, 0, len(uids))
+	for _, uid := range uids {
+		if _, hidden := store.withheld[uid]; !hidden {
+			shown = append(shown, uid)
+		}
+	}
+	return shown
+}
+
+func (store *MessageStore) showPresent() {
+	shown := store.present(store.reported)
+	if slices.Equal(shown, store.uids) {
+		return
+	}
+	store.uids = shown
+	if store.ThreadedView() {
+		store.runThreadBuilderNow()
+	} else if store.onUpdate != nil {
+		store.onUpdate(store)
+	}
+	ui.Invalidate()
 }
 
 func (store *MessageStore) revertDeleted(uids []models.UID) {

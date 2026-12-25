@@ -117,6 +117,10 @@ func NewPartAttachment(part *Part, name string) *PartAttachment {
 	}
 }
 
+func (pa *PartAttachment) Part() *Part {
+	return pa.part
+}
+
 func (pa *PartAttachment) Name() string {
 	return pa.name
 }

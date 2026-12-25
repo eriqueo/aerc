@@ -36,5 +36,5 @@ func (q Quit) Execute(args []string) error {
 	if q.Force || mode.QuitAllowed() {
 		return ErrorExit(1)
 	}
-	return fmt.Errorf("A task is not done yet. Use -f to force an exit.")
+	return fmt.Errorf("An unsent mail or a task is still open. Finish it, or use :quit -f (drafts come back at the next start).")
 }

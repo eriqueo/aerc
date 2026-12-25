@@ -1,10 +1,12 @@
 package send
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/url"
 	"os/exec"
+	"strings"
 
 	"git.sr.ht/~rjarry/go-opt/v2"
 	"github.com/emersion/go-message/mail"
@@ -14,6 +16,8 @@ import (
 type sendmailSender struct {
 	cmd   *exec.Cmd
 	stdin io.WriteCloser
+	// what the command says when it fails
+	stderr bytes.Buffer
 }
 
 func (s *sendmailSender) Write(p []byte) (int, error) {
@@ -23,10 +27,14 @@ func (s *sendmailSender) Write(p []byte) (int, error) {
 func (s *sendmailSender) Close() error {
 	se := s.stdin.Close()
 	ce := s.cmd.Wait()
-	if se != nil {
-		return se
+	if ce != nil {
+		// The exit status alone does not tell what to do about it.
+		if why := strings.TrimSpace(s.stderr.String()); why != "" {
+			return fmt.Errorf("%s (%w)", why, ce)
+		}
+		return ce
 	}
-	return ce
+	return se
 }
 
 func newSendmailSender(uri *url.URL, rcpts []*mail.Address) (io.WriteCloser, error) {
@@ -42,6 +50,7 @@ func newSendmailSender(uri *url.URL, rcpts []*mail.Address) (io.WriteCloser, err
 	args = append(args[1:], rs...)
 	cmd := exec.Command(bin, args...)
 	s := &sendmailSender{cmd: cmd}
+	cmd.Stderr = &s.stderr
 	var err error
 	s.stdin, err = s.cmd.StdinPipe()
 	if err != nil {

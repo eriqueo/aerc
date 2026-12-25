@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"net/textproto"
 	"os"
 	"os/exec"
@@ -26,6 +27,7 @@ import (
 	"git.sr.ht/~rjarry/aerc/lib/format"
 	"git.sr.ht/~rjarry/aerc/lib/log"
 	"git.sr.ht/~rjarry/aerc/lib/send"
+	"git.sr.ht/~rjarry/aerc/lib/spool"
 	"git.sr.ht/~rjarry/aerc/lib/state"
 	"git.sr.ht/~rjarry/aerc/lib/templates"
 	"git.sr.ht/~rjarry/aerc/lib/ui"
@@ -74,6 +76,16 @@ type Composer struct {
 
 	textParts []*lib.Part
 	Tab       *ui.Tab
+
+	// crash copy, see draft.go
+	draft         *spool.Entry
+	savedDraft    string
+	pristineState string
+	pristineBody  string
+	partFiles     map[*lib.Part]string
+	draftFailed   bool
+	sending       bool
+	wasSending    bool
 }
 
 func NewComposer(
@@ -85,9 +97,14 @@ func NewComposer(
 		h = new(mail.Header)
 	}
 
-	email, err := os.CreateTemp("", "aerc-compose-*.eml")
+	draft, err := spool.Create(draftKind)
 	if err != nil {
-		// TODO: handle this better
+		return nil, fmt.Errorf("cannot store the draft: %w", err)
+	}
+	email, err := os.OpenFile(draft.Path(draftBody),
+		os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		draft.Release()
 		return nil, err
 	}
 
@@ -98,6 +115,7 @@ func NewComposer(
 		header:     h,
 		parent:     orig,
 		email:      email,
+		draft:      draft,
 		worker:     worker,
 		// You have to backtab to get to "From", since you usually don't edit it
 		focused:   1,
@@ -122,6 +140,7 @@ func NewComposer(
 		return nil, err
 	}
 
+	c.saveDraft()
 	mode.NoQuit()
 
 	return c, nil
@@ -485,6 +504,7 @@ func (c *Composer) writeEml(reader io.Reader) error {
 	}
 
 	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(nil, math.MaxInt)
 	for scanner.Scan() {
 		_, err := c.email.WriteString(scanner.Text() + lineEnding)
 		if err != nil {
@@ -648,6 +668,7 @@ func (c *Composer) GetBody() (*bytes.Buffer, error) {
 		return nil, err
 	}
 	scanner := bufio.NewScanner(c.email)
+	scanner.Buffer(nil, math.MaxInt) // a pasted line can exceed 64K
 	if c.editHeaders {
 		// skip headers
 		for scanner.Scan() {
@@ -712,6 +733,7 @@ func (c *Composer) Terminal() *Terminal {
 
 func (c *Composer) Draw(ctx *ui.Context) {
 	c.setTitle()
+	c.saveDraft()
 	c.width = ctx.Width()
 	c.grid.Load().(*ui.Grid).Draw(ctx)
 }
@@ -730,6 +752,7 @@ func (c *Composer) Close() {
 		os.Remove(path)
 		c.email = nil
 	}
+	c.closeDraft()
 	if c.editor != nil {
 		c.editor.Destroy()
 		c.editor = nil
@@ -1249,7 +1272,13 @@ func (c *Composer) termClosed(err error) {
 		c.focused = len(c.focusable) - 1
 	}
 
-	if editor.cmd.ProcessState.ExitCode() > 0 {
+	body, bodyErr := c.GetBody()
+	written := bodyErr != nil || len(bytes.TrimSpace(body.Bytes())) > 0
+	if editor.cmd.ProcessState.ExitCode() > 0 && written {
+		// The editor crashed or was told to fail (:cq). Discarding is a
+		// decision for the review screen, not a side effect.
+		PushWarning("The editor stopped with an error. The draft is kept.")
+	} else if editor.cmd.ProcessState.ExitCode() > 0 {
 		deferred = append(deferred, func() {
 			RemoveTab(c, true)
 			PushError("Editor exited with error. Compose aborted!")
@@ -1602,27 +1631,31 @@ func (he *headerEditor) loadValue() {
 // storeValue writes the current state back to the underlying header.
 // errors are ignored
 func (he *headerEditor) storeValue() {
+	he.storeInto(he.header)
+}
+
+func (he *headerEditor) storeInto(header *mail.Header) {
 	val := he.input.String()
 	switch strings.ToLower(he.name) {
 	case "to", "from", "cc", "bcc":
 		if strings.TrimSpace(val) == "" {
 			// if header is empty, delete it
-			he.header.Del(he.name)
+			header.Del(he.name)
 			return
 		}
 		list, err := mail.ParseAddressList(val)
 		if err == nil {
-			he.header.SetAddressList(he.name, list)
+			header.SetAddressList(he.name, list)
 		} else {
 			// garbage, but it'll blow up upon sending and the user can
 			// fix the issue
-			he.header.SetText(he.name, val)
+			header.SetText(he.name, val)
 		}
 	default:
-		he.header.SetText(he.name, val)
+		header.SetText(he.name, val)
 	}
 	if strings.ToLower(he.name) == "from" {
-		he.header.Del("message-id")
+		header.Del("message-id")
 	}
 }
 
