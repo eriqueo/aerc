@@ -36,9 +36,10 @@ type MessageStore struct {
 
 	// The folder as the backend reported it, before the messages hidden by a
 	// pending action were taken out. See Withhold.
-	reported []models.UID
-	withheld map[models.UID]any
-	settled  map[models.UID]any
+	reported        []models.UID
+	reportedThreads []*types.Thread
+	withheld        map[models.UID]any
+	settled         map[models.UID]any
 
 	// Visible UIDs
 	scrollOffset int
@@ -52,8 +53,17 @@ type MessageStore struct {
 
 	// Search/filter results
 	results     []models.UID
+	resultSet   map[models.UID]struct{}
 	resultIndex int
 	filter      *types.SearchCriteria
+
+	// where to put the cursor on the next list update
+	cursorHint cursorHint
+	// identifies the latest list request
+	sortSeq int
+	// stops the latest list request, which was for fetchFilter
+	cancelFetch context.CancelFunc
+	fetchFilter *types.SearchCriteria
 
 	sortCriteria []*types.SortCriterion
 	sortDefault  []*types.SortCriterion
@@ -67,7 +77,6 @@ type MessageStore struct {
 
 	// Map of uids we've asked the worker to fetch
 	onUpdate       func(store *MessageStore) // TODO: multiple onUpdate handlers
-	onFilterChange func(store *MessageStore)
 	onUpdateDirs   func()
 	pendingBodies  map[models.UID]any
 	pendingHeaders map[models.UID]any
@@ -95,6 +104,17 @@ type MessageStore struct {
 }
 
 const MagicUid = models.UID("")
+
+type cursorHint int
+
+const (
+	// keep the selected message, or its closest neighbour if it is gone
+	cursorKeep cursorHint = iota
+	// keep the selected message, or go to the first message if it is gone
+	cursorKeepOrFirst
+	// go to the first message
+	cursorFirst
+)
 
 func NewMessageStore(worker *types.Worker, name string,
 	ui func() *config.UIConfig,
@@ -265,6 +285,7 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 	directoryContentsWasLoaded := store.directoryContentsLoaded
 	start := store.scrollOffset
 	end := store.scrollOffset + store.scrollLen
+	previous := store.Uids()
 
 	switch msg := msg.(type) {
 	case *types.OpenDirectory:
@@ -284,47 +305,63 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 			}
 		}
 		store.Messages = newMap
-		for uid := range store.settled {
-			delete(store.withheld, uid)
-		}
-		store.settled = nil
-		store.reported = msg.Uids
+		store.settle()
+		store.reported, store.reportedThreads = msg.Uids, nil
 		store.uids = store.present(msg.Uids)
-		if directoryChange {
-			// Rows moved: keep the cursor on its message, not its position.
+		if store.builder != nil {
+			store.builder.ForgetDeleted()
+		}
+		if store.threadedView {
+			// The pending callback restores a list position that only made
+			// sense for the previous list.
 			store.threadsMutex.Lock()
 			store.threadCallback = nil
 			store.threadsMutex.Unlock()
-		}
-		if store.threadedView {
 			store.runThreadBuilderNow()
 		}
 		store.directoryContentsLoaded = true
+		store.listReplaced(previous)
 	case *types.DirectoryThreaded:
+		if msg.Partial && len(store.uids) > 0 && store.cursorHint == cursorKeep {
+			// Do not shrink the list that is on screen for a moment, the
+			// cursor could be anywhere in it.
+			return
+		}
 		if store.builder == nil {
 			store.builder = NewThreadBuilder(store.iterFactory,
 				store.ui().ThreadingBySubject)
 		}
-		store.builder.RebuildUids(msg.Threads, store.ReverseThreadOrder())
-		store.uids = store.builder.Uids()
-		store.threads = msg.Threads
+		store.builder.ForgetDeleted()
+		if !msg.Partial {
+			store.settle()
+		}
+		// include the messages that are hidden in folded threads
+		store.reported, store.reportedThreads = threadUids(msg.Threads), msg.Threads
+		store.showThreads()
 
-		newMap := make(map[models.UID]*models.MessageInfo, len(store.uids))
-		for i, uid := range store.uids {
+		newMap := make(map[models.UID]*models.MessageInfo, len(store.reported))
+		for _, uid := range store.reported {
 			if msg, ok := store.Messages[uid]; ok {
 				newMap[uid] = msg
 			} else {
 				newMap[uid] = nil
 				directoryChange = true
-				if i >= start && i < end {
-					newUids = append(newUids, uid)
-				}
+			}
+		}
+		iter := store.UidsIterator()
+		for i := 0; i < end && iter.Next(); i++ {
+			uid := iter.Value().(models.UID)
+			if i >= start && newMap[uid] == nil {
+				newUids = append(newUids, uid)
 			}
 		}
 
 		store.Messages = newMap
 		update = true
-		store.directoryContentsLoaded = true
+		if !msg.Partial {
+			store.directoryContentsLoaded = true
+		}
+		store.listReplaced(previous)
 	case *types.MessageInfo:
 		infoUpdated := msg.Info.Envelope != nil || msg.Info.Error != nil
 		if existing, ok := store.Messages[msg.Info.Uid]; ok && existing != nil {
@@ -395,6 +432,17 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 				_, deleted := toDelete[uid]
 				return deleted
 			})
+		if len(store.withheld) > 0 {
+			// The threads that are not shown are unknown to the builder.
+			for _, thread := range store.reportedThreads {
+				_ = thread.Walk(func(t *types.Thread, _ int, _ error) error {
+					if _, deleted := toDelete[t.Uid]; deleted {
+						t.Deleted = true
+					}
+					return nil
+				})
+			}
+		}
 		if len(uids) == 0 {
 			store.Select(MagicUid)
 		}
@@ -405,7 +453,7 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 				newResults = append(newResults, res)
 			}
 		}
-		store.results = newResults
+		store.setResults(newResults)
 
 		for uid := range toDelete {
 			thread, err := store.Thread(uid)
@@ -435,12 +483,94 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 	}
 }
 
-func (store *MessageStore) OnUpdate(fn func(store *MessageStore)) {
-	store.onUpdate = fn
+func threadUids(threads []*types.Thread) []models.UID {
+	uids := make([]models.UID, 0, len(threads))
+	for _, thread := range threads {
+		_ = thread.Walk(func(t *types.Thread, _ int, _ error) error {
+			uids = append(uids, t.Uid)
+			return nil
+		})
+	}
+	return uids
 }
 
-func (store *MessageStore) OnFilterChange(fn func(store *MessageStore)) {
-	store.onFilterChange = fn
+// listReplaced puts the cursor and the search results back on messages that
+// exist after the whole message list was replaced. previous is the visible
+// list before the update.
+func (store *MessageStore) listReplaced(previous []models.UID) {
+	if len(store.results) > 0 {
+		store.setResults(slices.DeleteFunc(slices.Clone(store.results),
+			func(uid models.UID) bool {
+				_, ok := store.Messages[uid]
+				return !ok
+			}))
+	}
+
+	hint := store.cursorHint
+	store.cursorHint = cursorKeep
+	selected := store.selectedUid
+	if selected == MagicUid {
+		return
+	}
+	if hint == cursorFirst {
+		store.Select(MagicUid)
+		return
+	}
+	if uid, ok := store.visible(selected); ok {
+		if uid != selected {
+			store.Select(uid)
+		}
+		return
+	}
+	if hint == cursorKeep {
+		position := slices.Index(previous, selected)
+		iter := store.iterFactory.NewIterator(previous)
+		step := 1
+		if iter.StartIndex() > iter.EndIndex() {
+			step = -1
+		}
+		if position >= 0 {
+			for _, direction := range []int{step, -step} {
+				for i := position + direction; i >= 0 && i < len(previous); i += direction {
+					if uid, ok := store.visible(previous[i]); ok {
+						store.Select(uid)
+						return
+					}
+				}
+			}
+		}
+	}
+	store.Select(MagicUid)
+}
+
+// visible returns the UID of the row where a message is displayed: the message
+// itself, or the head of the fold that hides it. It returns false if the
+// message is not in the list.
+func (store *MessageStore) visible(uid models.UID) (models.UID, bool) {
+	if !store.listed(uid) {
+		return MagicUid, false
+	}
+	if !store.threadedView {
+		return uid, true
+	}
+	thread, err := store.Thread(uid)
+	if err != nil {
+		return uid, true
+	}
+	for thread.Hidden > 0 && thread.Parent != nil {
+		thread = thread.Parent
+	}
+	return thread.Uid, true
+}
+
+// FirstOnUpdate moves the cursor to the first message when the list that is
+// currently being fetched arrives.
+func (store *MessageStore) FirstOnUpdate() {
+	store.cursorHint = cursorFirst
+}
+
+func (store *MessageStore) OnUpdate(fn func(store *MessageStore)) {
+	store.onUpdate = fn
 }
 
 func (store *MessageStore) OnUpdateDirs(fn func()) {
@@ -583,14 +713,61 @@ func (store *MessageStore) doThreadFolding(uid models.UID, hide bool, toggle boo
 	if err != nil {
 		return err
 	}
-	if len(thread.Uids()) == 1 {
+	if thread.FirstChild == nil && thread.Parent != nil && (hide || toggle) {
+		// nothing below the last reply: fold the conversation it is in
+		thread = thread.Root()
+		uid = thread.Uid
+	}
+	if thread.FirstChild == nil {
 		return nil
 	}
+	if err = foldThread(thread, hide, toggle); err != nil {
+		return err
+	}
+	if store.builder == nil {
+		return errors.New("No thread builder available")
+	}
+	store.Select(uid)
+	store.rebuildUids()
+	return nil
+}
+
+// FoldAll folds or unfolds all threads at once.
+func (store *MessageStore) FoldAll(hide bool, toggle bool) error {
+	if store.builder == nil {
+		return errors.New("No thread builder available")
+	}
+	store.threadsMutex.Lock()
+	for _, thread := range store.threads {
+		if thread.FirstChild == nil {
+			continue
+		}
+		if err := foldThread(thread, hide, toggle); err != nil {
+			store.threadsMutex.Unlock()
+			return err
+		}
+	}
+	store.threadsMutex.Unlock()
+	if uid, ok := store.visible(store.SelectedUid()); ok {
+		store.Select(uid)
+	}
+	store.rebuildUids()
+	return nil
+}
+
+func (store *MessageStore) rebuildUids() {
+	store.threadsMutex.Lock()
+	defer store.threadsMutex.Unlock()
+	store.builder.RebuildUids(store.threads, store.ReverseThreadOrder())
+}
+
+func foldThread(thread *types.Thread, hide bool, toggle bool) error {
+	uid := thread.Uid
 	folded := thread.FirstChild.Hidden > 0
 	if !toggle && hide && folded {
 		return nil
 	}
-	err = thread.Walk(func(t *types.Thread, _ int, __ error) error {
+	return thread.Walk(func(t *types.Thread, _ int, __ error) error {
 		if t.Uid != uid {
 			switch {
 			case toggle:
@@ -613,17 +790,6 @@ func (store *MessageStore) doThreadFolding(uid models.UID, hide bool, toggle boo
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	if store.builder == nil {
-		return errors.New("No thread builder available")
-	}
-	store.Select(uid)
-	store.threadsMutex.Lock()
-	store.builder.RebuildUids(store.threads, store.ReverseThreadOrder())
-	store.threadsMutex.Unlock()
-	return nil
 }
 
 func (store *MessageStore) Delete(uids []models.UID, mfs *types.MultiFileStrategy,
@@ -729,7 +895,49 @@ func (store *MessageStore) present(uids []models.UID) []models.UID {
 	return shown
 }
 
+// listed tells whether a message is in the list, possibly folded away.
+func (store *MessageStore) listed(uid models.UID) bool {
+	_, known := store.Messages[uid]
+	_, hidden := store.withheld[uid]
+	return known && !hidden
+}
+
+// settle ends the wait for a refresh, see Settle.
+func (store *MessageStore) settle() {
+	for uid := range store.settled {
+		delete(store.withheld, uid)
+	}
+	store.settled = nil
+}
+
+// showThreads displays the threads of the backend. One is left out when all of
+// its messages are withheld: mail that arrives meanwhile shows its thread.
+func (store *MessageStore) showThreads() {
+	threads := store.reportedThreads
+	if len(store.withheld) > 0 {
+		threads = make([]*types.Thread, 0, len(store.reportedThreads))
+		for _, thread := range store.reportedThreads {
+			if len(store.present(threadUids([]*types.Thread{thread}))) > 0 {
+				threads = append(threads, thread)
+			}
+		}
+	}
+	store.threadsMutex.Lock()
+	defer store.threadsMutex.Unlock()
+	store.threads = threads
+	store.uids = threadUids(threads)
+	store.builder.RebuildUids(threads, store.ReverseThreadOrder())
+}
+
 func (store *MessageStore) showPresent() {
+	if store.reportedThreads != nil && store.builder != nil {
+		store.showThreads()
+		if store.onUpdate != nil {
+			store.onUpdate(store)
+		}
+		ui.Invalidate()
+		return
+	}
 	shown := store.present(store.reported)
 	if slices.Equal(shown, store.uids) {
 		return
@@ -961,6 +1169,23 @@ func (store *MessageStore) NextPrev(delta int) {
 	store.updateResults()
 }
 
+// AlignCursor moves the cursor to the message that is open in a viewer, so that
+// next and previous are relative to what the user reads. The two differ after
+// the list changed, or when several messages are open. It returns the number of
+// messages left to move out of delta.
+func (store *MessageStore) AlignCursor(open *models.MessageInfo, delta int) int {
+	if open == nil || open.Uid == store.SelectedUid() {
+		return delta
+	}
+	if store.FindIndexByUid(open.Uid) >= 0 {
+		store.Select(open.Uid)
+	} else if delta > 0 {
+		// The message left the list. The cursor is on the one that followed.
+		delta--
+	}
+	return delta
+}
+
 func (store *MessageStore) Next() {
 	store.NextPrev(1)
 }
@@ -969,46 +1194,96 @@ func (store *MessageStore) Prev() {
 	store.NextPrev(-1)
 }
 
-func (store *MessageStore) Search(terms *types.SearchCriteria, cb func([]models.UID)) {
+func (store *MessageStore) Search(terms *types.SearchCriteria,
+	cb func([]models.UID), failed func(),
+) {
 	store.worker.PostAction(&types.SearchDirectory{
 		Context:  store.ctx,
 		Criteria: terms,
 	}, func(msg types.WorkerMessage) {
+		if _, ok := msg.(*types.Error); ok {
+			failed()
+		}
 		if msg, ok := msg.(*types.SearchResults); ok {
-			allowedUids := store.Uids()
+			// Messages in folded threads are part of the list too.
 			uids := make([]models.UID, 0, len(msg.Uids))
 			for _, uid := range msg.Uids {
-				if slices.Contains(allowedUids, uid) {
+				if store.listed(uid) {
 					uids = append(uids, uid)
 				}
 			}
-			sort.SortBy(uids, allowedUids)
+			order := store.uids
+			if store.threadedView && store.builder != nil {
+				store.threadsMutex.Lock()
+				order = store.builder.orderUids(store.threads,
+					store.ReverseThreadOrder(),
+					func(*types.Thread) bool { return true })
+				store.threadsMutex.Unlock()
+			}
+			sort.SortBy(uids, order)
 			cb(uids)
 		}
 	})
 }
 
 func (store *MessageStore) ApplySearch(results []models.UID) {
-	store.results = results
+	store.setResults(results)
 	store.resultIndex = -1
 	store.NextResult()
 }
 
 // IsResult returns true if uid is a search result
 func (store *MessageStore) IsResult(uid models.UID) bool {
-	return slices.Contains(store.results, uid)
+	_, ok := store.resultSet[uid]
+	return ok
 }
 
-func (store *MessageStore) SetFilter(terms *types.SearchCriteria) {
-	store.filter = store.filter.Combine(terms)
+func (store *MessageStore) setResults(results []models.UID) {
+	store.results = results
+	store.resultSet = make(map[models.UID]struct{}, len(results))
+	for _, uid := range results {
+		store.resultSet[uid] = struct{}{}
+	}
+}
+
+// SetFilter adds terms to the current filter. The returned function restores
+// the previous filter.
+func (store *MessageStore) SetFilter(terms *types.SearchCriteria) func() {
+	previous := store.filter
+	store.filter = previous.Combine(terms)
+	store.cursorHint = cursorKeepOrFirst
+	return func() {
+		store.filter = previous
+		store.cursorHint = cursorKeep
+	}
+}
+
+// ResetFilter drops the filter, the search results and the sort order without
+// fetching the list again.
+func (store *MessageStore) ResetFilter() {
+	store.filter = nil
+	store.setResults(nil)
+	store.sortCriteria = store.sortDefault
+}
+
+// ResetList drops the message list. It is used when the query behind the list
+// changes and none of the old messages are expected to be in the new one.
+func (store *MessageStore) ResetList() {
+	store.ResetFilter()
+	store.threadsMutex.Lock()
+	store.threads = nil
+	store.threadCallback = nil
+	store.threadsMutex.Unlock()
+	store.uids = nil
+	store.reported, store.reportedThreads = nil, nil
+	store.builder = nil
+	store.Messages = make(map[models.UID]*models.MessageInfo)
+	store.directoryContentsLoaded = false
+	store.Select(MagicUid)
 }
 
 func (store *MessageStore) ApplyClear() {
-	store.filter = nil
-	store.results = nil
-	if store.onFilterChange != nil {
-		store.onFilterChange(store)
-	}
+	store.ResetFilter()
 	store.Sort(store.sortDefault, nil)
 }
 
@@ -1040,8 +1315,25 @@ func (store *MessageStore) nextPrevResult(delta int) {
 			iterator.WrapBounds,
 		)
 	}
+	store.reveal(store.results[store.resultIndex])
 	store.Select(store.results[store.resultIndex])
 	store.update(false)
+}
+
+// reveal unfolds the thread that hides a message.
+func (store *MessageStore) reveal(uid models.UID) {
+	if !store.threadedView {
+		return
+	}
+	thread, err := store.Thread(uid)
+	if err != nil || thread.Hidden == 0 {
+		return
+	}
+	_ = thread.Root().Walk(func(t *types.Thread, _ int, _ error) error {
+		t.Hidden = 0
+		return nil
+	})
+	store.rebuildUids()
 }
 
 func (store *MessageStore) NextResult() {
@@ -1071,15 +1363,26 @@ func (store *MessageStore) ModifyLabels(uids []models.UID, add, remove, toggle [
 func (store *MessageStore) Sort(criteria []*types.SortCriterion, cb func(types.WorkerMessage)) {
 	store.sortCriteria = criteria
 	store.Sorting = true
+	store.sortSeq++
+	seq := store.sortSeq
 
-	idx := len(store.Uids()) - (store.SelectedIndex() + 1)
+	if store.cancelFetch != nil && store.fetchFilter != store.filter {
+		// do not wait for a list that nobody wants to see anymore
+		store.cancelFetch()
+	}
+	ctx, cancel := context.WithCancel(store.ctx)
+	store.cancelFetch = cancel
+	store.fetchFilter = store.filter
+
 	handle_return := func(msg types.WorkerMessage) {
-		store.Select(store.SelectedUid())
-		if store.SelectedIndex() < 0 {
-			store.Select(MagicUid)
-			store.NextPrev(idx)
+		switch msg.(type) {
+		case *types.Done, *types.Error, *types.Cancelled, *types.Unsupported:
+			// a newer request may still be running
+			if seq == store.sortSeq {
+				store.Sorting = false
+			}
+			store.Select(store.SelectedUid())
 		}
-		store.Sorting = false
 		if cb != nil {
 			cb(msg)
 		}
@@ -1087,14 +1390,14 @@ func (store *MessageStore) Sort(criteria []*types.SortCriterion, cb func(types.W
 
 	if store.threadedView && !store.buildThreads {
 		store.worker.PostAction(&types.FetchDirectoryThreaded{
-			Context:       store.ctx,
+			Context:       ctx,
 			SortCriteria:  criteria,
 			Filter:        store.filter,
 			ThreadContext: store.threadContext,
 		}, handle_return)
 	} else {
 		store.worker.PostAction(&types.FetchDirectoryContents{
-			Context:      store.ctx,
+			Context:      ctx,
 			SortCriteria: criteria,
 			Filter:       store.filter,
 		}, handle_return)

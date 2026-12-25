@@ -109,11 +109,13 @@ func newWhichKey(uiConfig *config.UIConfig, matches []*config.Binding, prefixLen
 }
 
 // cleanCommand turns a raw command into a compact label for bindings that carry
-// no annotation: drop the leading ":" and trailing "<Enter>", collapse store
+// no annotation: drop the leading ":" and trailing key name, collapse store
 // paths to their basename, and truncate. Annotated bindings never reach this.
 func cleanCommand(out string) string {
 	out = strings.TrimSpace(out)
-	out = strings.TrimSuffix(out, "<Enter>")
+	// config.FormatKeyStrokes writes key names in lower case
+	out = strings.TrimSuffix(out, "<enter>")
+	out = strings.TrimSuffix(out, "<space>")
 	out = strings.TrimSpace(out)
 	out = strings.TrimPrefix(out, ":")
 	// ":term /nix/store/…/bin/foo …" reads better as just "foo".

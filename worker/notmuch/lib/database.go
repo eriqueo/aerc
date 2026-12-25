@@ -13,6 +13,7 @@ import (
 	"git.sr.ht/~rjarry/aerc/lib/notmuch"
 	"git.sr.ht/~rjarry/aerc/models"
 	"git.sr.ht/~rjarry/aerc/worker/types"
+	"github.com/emersion/go-message/mail"
 )
 
 type DB struct {
@@ -125,14 +126,99 @@ func (db *DB) MsgIDsFromQuery(ctx context.Context, q string) ([]string, error) {
 			return nil, context.Canceled
 		default:
 			msg := messages.Message()
-			defer msg.Close()
 			msgIDs = append(msgIDs, msg.ID())
+			msg.Close()
 		}
 	}
 	return msgIDs, err
 }
 
-func (db *DB) ThreadsFromQuery(ctx context.Context, q string, entireThread bool) ([]*types.Thread, error) {
+// IndexedSort tells whether all sort criteria can be answered from the
+// notmuch index alone, without opening any message file.
+func IndexedSort(criteria []*types.SortCriterion) bool {
+	for _, c := range criteria {
+		switch c.Field {
+		case types.SortDate, types.SortFrom, types.SortSubject,
+			types.SortRead, types.SortFlagged:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// SortInfo returns the subset of message information that is needed to sort
+// msg by the given criteria. It only reads from the notmuch index. The caller
+// must ensure IndexedSort(criteria) is true.
+func SortInfo(msg *notmuch.Message, criteria []*types.SortCriterion) *models.MessageInfo {
+	info := &models.MessageInfo{
+		Uid:      models.UID(msg.ID()),
+		Envelope: &models.Envelope{Date: msg.Date()},
+	}
+	for _, c := range criteria {
+		switch c.Field {
+		case types.SortSubject:
+			info.Envelope.Subject = msg.Header("subject")
+		case types.SortFrom:
+			from := msg.Header("from")
+			addrs, err := mail.ParseAddressList(from)
+			if err != nil {
+				addrs = []*mail.Address{{Name: from}}
+			}
+			info.Envelope.From = addrs
+		case types.SortRead, types.SortFlagged:
+			info.Flags = models.SeenFlag
+			for _, tag := range msg.Tags() {
+				switch tag {
+				case "unread":
+					info.Flags &^= models.SeenFlag
+				case "flagged":
+					info.Flags |= models.FlaggedFlag
+				}
+			}
+		}
+	}
+	return info
+}
+
+// SortInfosFromQuery returns the information needed to sort all messages that
+// match the query, see IndexedSort.
+func (db *DB) SortInfosFromQuery(
+	ctx context.Context, q string, criteria []*types.SortCriterion,
+) ([]*models.MessageInfo, error) {
+	query, err := db.newQuery(q)
+	if err != nil {
+		return nil, err
+	}
+	defer query.Close()
+	messages, err := query.Messages()
+	if err != nil {
+		return nil, err
+	}
+	defer messages.Close()
+	var infos []*models.MessageInfo
+	for messages.Next() {
+		if ctx.Err() != nil {
+			return nil, context.Canceled
+		}
+		msg := messages.Message()
+		infos = append(infos, SortInfo(&msg, criteria))
+		msg.Close()
+	}
+	return infos, nil
+}
+
+// enough to fill any screen
+const firstThreads = 100
+
+// ThreadsFromQuery returns the threads that match the query, from the oldest to
+// the newest. If collect is set, it is called with every matching message. If
+// first is set, it is called with the newest threads as soon as they are known,
+// unless that is all of them. If tick is set, it is called for every thread.
+func (db *DB) ThreadsFromQuery(ctx context.Context, q string, entireThread bool,
+	collect func(*notmuch.Message), first func([]*types.Thread),
+	tick func(),
+) ([]*types.Thread, error) {
 	query, err := db.newQuery(q)
 	if err != nil {
 		return nil, err
@@ -155,9 +241,17 @@ func (db *DB) ThreadsFromQuery(ctx context.Context, q string, entireThread bool)
 		case <-ctx.Done():
 			return nil, context.Canceled
 		default:
+			if len(res) == firstThreads && first != nil {
+				newest := slices.Clone(res)
+				slices.Reverse(newest)
+				first(newest)
+			}
+			if tick != nil {
+				tick()
+			}
 			thread := threads.Thread()
 			tlm := thread.TopLevelMessages()
-			root := db.makeThread(nil, &tlm, entireThread)
+			root := db.makeThread(nil, &tlm, entireThread, collect)
 			if len(root) > 1 {
 				root[0].Dummy = true
 				fc := &(root[0].FirstChild)
@@ -347,7 +441,9 @@ func (db *DB) MsgModifyTags(key string, add, remove, toggle []string) error {
 	return msg.SyncTagsToMaildirFlags()
 }
 
-func (db *DB) makeThread(parent *types.Thread, msgs *notmuch.Messages, threadContext bool) []*types.Thread {
+func (db *DB) makeThread(parent *types.Thread, msgs *notmuch.Messages,
+	threadContext bool, collect func(*notmuch.Message),
+) []*types.Thread {
 	var siblings []*types.Thread
 	for msgs.Next() {
 		msg := msgs.Message()
@@ -358,10 +454,13 @@ func (db *DB) makeThread(parent *types.Thread, msgs *notmuch.Messages, threadCon
 			log.Errorf("%s", err)
 			continue
 		}
+		if match && collect != nil {
+			collect(&msg)
+		}
 		replies := msg.Replies()
 		defer replies.Close()
 		if !match && !threadContext {
-			siblings = append(siblings, db.makeThread(parent, &replies, threadContext)...)
+			siblings = append(siblings, db.makeThread(parent, &replies, threadContext, collect)...)
 			continue
 		}
 		node := &types.Thread{
@@ -382,7 +481,7 @@ func (db *DB) makeThread(parent *types.Thread, msgs *notmuch.Messages, threadCon
 			parent.FirstChild = node
 		}
 		siblings = append(siblings, node)
-		db.makeThread(node, &replies, threadContext)
+		db.makeThread(node, &replies, threadContext, collect)
 	}
 	for i := 1; i < len(siblings); i++ {
 		siblings[i-1].NextSibling = siblings[i]

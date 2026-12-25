@@ -206,25 +206,50 @@ func (builder *ThreadBuilder) sortThreads(threads []*types.Thread, orderedUids [
 	types.SortThreadsBy(threads, orderedUids)
 }
 
+// ForgetDeleted must be called before a fresh list from the worker is applied.
+// The list is authoritative: a message that is in it exists, even if it was
+// removed from the same folder earlier.
+func (builder *ThreadBuilder) ForgetDeleted() {
+	builder.Lock()
+	defer builder.Unlock()
+	for _, t := range builder.threadMap {
+		t.Deleted = false
+	}
+}
+
 // RebuildUids rebuilds the uids from the given slice of threads
 func (builder *ThreadBuilder) RebuildUids(threads []*types.Thread, inverse bool) {
+	builder.threadedUids = builder.orderUids(threads, inverse,
+		func(t *types.Thread) bool {
+			if stored, ok := builder.threadMap[t.Uid]; ok {
+				// make this info persistent
+				t.Hidden = stored.Hidden
+				t.Deleted = stored.Deleted
+			}
+			if t.Parent == nil && t.Uid != "" {
+				// The head of a conversation is always displayed. It may
+				// have been folded below a message that is now filtered.
+				t.Hidden = 0
+			}
+			builder.threadMap[t.Uid] = t
+			return !t.Deleted && t.Hidden == 0
+		})
+}
+
+// orderUids returns the uids of all threads in the order of the message list,
+// limited to those that are accepted by include.
+func (builder *ThreadBuilder) orderUids(threads []*types.Thread, inverse bool,
+	include func(*types.Thread) bool,
+) []models.UID {
 	uids := make([]models.UID, 0, len(threads))
 	iterT := builder.iterFactory.NewIterator(threads)
 	for iterT.Next() {
 		var threaduids []models.UID
 		_ = iterT.Value().(*types.Thread).Walk(
 			func(t *types.Thread, level int, currentErr error) error {
-				stored, ok := builder.threadMap[t.Uid]
-				if ok {
-					// make this info persistent
-					t.Hidden = stored.Hidden
-					t.Deleted = stored.Deleted
+				if include(t) {
+					threaduids = append(threaduids, t.Uid)
 				}
-				builder.threadMap[t.Uid] = t
-				if t.Deleted || t.Hidden != 0 {
-					return nil
-				}
-				threaduids = append(threaduids, t.Uid)
 				return nil
 			})
 		if inverse {
@@ -241,7 +266,7 @@ func (builder *ThreadBuilder) RebuildUids(threads []*types.Thread, inverse bool)
 	for iterU.Next() {
 		result = append(result, iterU.Value().(models.UID))
 	}
-	builder.threadedUids = result
+	return result
 }
 
 // threadable implements the jwz.threadable interface which is required for the

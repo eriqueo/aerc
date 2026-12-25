@@ -36,23 +36,7 @@ func (f Fold) Execute(args []string) error {
 	}
 
 	if f.All {
-		point := store.SelectedUid()
-		uids := store.Uids()
-		for _, uid := range uids {
-			t, err := store.Thread(uid)
-			if err == nil && t.Parent == nil {
-				switch args[0] {
-				case "fold":
-					err = store.Fold(uid, f.Toggle)
-				case "unfold":
-					err = store.Unfold(uid, f.Toggle)
-				}
-			}
-			if err != nil {
-				return err
-			}
-		}
-		store.Select(point)
+		err = store.FoldAll(args[0] == "fold", f.Toggle)
 		ui.Invalidate()
 		return err
 	}

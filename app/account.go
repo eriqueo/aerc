@@ -44,6 +44,9 @@ type AccountView struct {
 	splitDir      config.SplitDirection
 	splitLoaded   bool
 
+	// total width at the last draw
+	width int
+
 	// Check-mail ticker
 	ticker       *time.Ticker
 	checkingMail bool
@@ -110,9 +113,7 @@ func (acct *AccountView) Configure() {
 	acct.grid = ui.NewGrid().Rows([]ui.GridSpec{
 		{Strategy: ui.SIZE_WEIGHT, Size: ui.Const(1)},
 	}).Columns([]ui.GridSpec{
-		{Strategy: ui.SIZE_EXACT, Size: func() int {
-			return sidebar
-		}},
+		{Strategy: ui.SIZE_EXACT, Size: acct.sidebarWidth},
 		{Strategy: ui.SIZE_WEIGHT, Size: ui.Const(1)},
 	})
 	if sidebar > 0 {
@@ -136,8 +137,12 @@ func (acct *AccountView) Configure() {
 }
 
 func (acct *AccountView) SetStatus(setters ...state.SetStateFunc) {
+	acct.SetFolderStatus(acct.SelectedDirectory(), setters...)
+}
+
+func (acct *AccountView) SetFolderStatus(folder string, setters ...state.SetStateFunc) {
 	for _, fn := range setters {
-		fn(&acct.state, acct.SelectedDirectory())
+		fn(&acct.state, folder)
 	}
 	acct.UpdateStatus()
 }
@@ -184,7 +189,21 @@ func (acct *AccountView) Invalidate() {
 	ui.Invalidate()
 }
 
+// sidebarWidth returns the number of columns for the folder list. It is hidden
+// on narrow terminals.
+func (acct *AccountView) sidebarWidth() int {
+	if acct.isNarrow() {
+		return 0
+	}
+	return acct.UiConfig().SidebarWidth
+}
+
+func (acct *AccountView) isNarrow() bool {
+	return acct.width < acct.UiConfig().NarrowWidth
+}
+
 func (acct *AccountView) Draw(ctx *ui.Context) {
+	acct.width = ctx.Width()
 	acct.grid.Draw(ctx)
 }
 
@@ -709,9 +728,7 @@ func (acct *AccountView) closeSplit() {
 	acct.grid = ui.NewGrid().Rows([]ui.GridSpec{
 		{Strategy: ui.SIZE_WEIGHT, Size: ui.Const(1)},
 	}).Columns([]ui.GridSpec{
-		{Strategy: ui.SIZE_EXACT, Size: func() int {
-			return acct.UiConfig().SidebarWidth
-		}},
+		{Strategy: ui.SIZE_EXACT, Size: acct.sidebarWidth},
 		{Strategy: ui.SIZE_WEIGHT, Size: ui.Const(1)},
 	})
 
@@ -815,9 +832,7 @@ func (acct *AccountView) Split(n int) {
 		{Strategy: ui.SIZE_EXACT, Size: func() int { return acct.SplitSize() + 1 }},
 		{Strategy: ui.SIZE_WEIGHT, Size: ui.Const(1)},
 	}).Columns([]ui.GridSpec{
-		{Strategy: ui.SIZE_EXACT, Size: func() int {
-			return acct.UiConfig().SidebarWidth
-		}},
+		{Strategy: ui.SIZE_EXACT, Size: acct.sidebarWidth},
 		{Strategy: ui.SIZE_WEIGHT, Size: ui.Const(1)},
 	})
 
@@ -843,9 +858,7 @@ func (acct *AccountView) Vsplit(n int) {
 	acct.grid = ui.NewGrid().Rows([]ui.GridSpec{
 		{Strategy: ui.SIZE_WEIGHT, Size: ui.Const(1)},
 	}).Columns([]ui.GridSpec{
-		{Strategy: ui.SIZE_EXACT, Size: func() int {
-			return acct.UiConfig().SidebarWidth
-		}},
+		{Strategy: ui.SIZE_EXACT, Size: acct.sidebarWidth},
 		{Strategy: ui.SIZE_EXACT, Size: acct.SplitSize},
 		{Strategy: ui.SIZE_WEIGHT, Size: ui.Const(1)},
 	})

@@ -316,7 +316,10 @@ func (a *action) refresh() {
 	}
 	a.store.Sort(a.store.GetCurrentSortCriteria(), func(msg types.WorkerMessage) {
 		switch msg.(type) {
-		case *types.Done, *types.Error, *types.Cancelled:
+		case *types.Cancelled:
+			// another list is on its way
+			a.store.Settle(a.uids)
+		case *types.Done, *types.Error, *types.Unsupported:
 			a.store.Release(a.uids)
 			if a.reverts != nil && a.store.FindIndexByUid(a.uids[0]) >= 0 {
 				a.store.Select(a.uids[0])

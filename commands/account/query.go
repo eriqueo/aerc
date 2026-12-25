@@ -57,13 +57,12 @@ func (q Query) Execute([]string) error {
 		return errors.New(":query is only available for notmuch accounts")
 	}
 
-	finalize := func(msg types.WorkerMessage) {
-		handleDirOpenResponse(acct, msg)
-	}
-
 	name := q.Name
 	if name == "" {
 		name = q.Query
+	}
+	finalize := func(msg types.WorkerMessage) {
+		handleDirOpenResponse(acct, name, q.Force, msg)
 	}
 	acct.Directories().Open(name, q.Query, 0*time.Second, finalize, q.Force)
 	return nil

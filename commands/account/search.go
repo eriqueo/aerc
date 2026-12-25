@@ -185,24 +185,32 @@ func (s SearchFilter) Execute(args []string) error {
 			return Clear{}.Execute([]string{"clear"})
 		}
 		acct.SetStatus(state.FilterActivity("Filtering..."), state.Search(""))
-		store.SetFilter(&criteria)
+		undo := store.SetFilter(&criteria)
 		cb := func(msg types.WorkerMessage) {
-			if _, ok := msg.(*types.Done); ok {
+			switch msg.(type) {
+			case *types.Done:
 				acct.SetStatus(state.FilterResult(strings.Join(args, " ")))
 				log.Tracef("Filter results: %v", store.Uids())
+			case *types.Error:
+				// keep showing the list that is on screen
+				undo()
+				acct.SetStatus(state.FilterActivity(""))
 			}
 		}
 		store.Sort(store.GetCurrentSortCriteria(), cb)
 	} else {
 		acct.SetStatus(state.Search("Searching..."))
 		cb := func(uids []models.UID) {
-			acct.SetStatus(state.Search(strings.Join(args, " ")))
+			acct.SetStatus(state.Search(fmt.Sprintf("%d found: %s",
+				len(uids), strings.Join(args, " "))))
 			log.Tracef("Search results: %v", uids)
 			store.ApplySearch(uids)
 			// TODO: Remove when stores have multiple OnUpdate handlers
 			ui.Invalidate()
 		}
-		store.Search(&criteria, cb)
+		store.Search(&criteria, cb, func() {
+			acct.SetStatus(state.Search(""))
+		})
 	}
 	return nil
 }
