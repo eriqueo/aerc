@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-for tool in go cc notmuch tmux rg; do
+for tool in go cc notmuch python3 tmux rg; do
     if ! command -v "$tool" >/dev/null; then
         echo "check: $tool not found, run: nix develop -c ./check" >&2
         exit 1
@@ -38,6 +38,7 @@ mkdir "$HOME"
 # Upstream's own tests trip these two checks; everything else applies.
 run "vet" go vet -composites=false -unreachable=false -tags notmuch ./...
 run "go test" go test -tags notmuch ./...
+run "mail-outcome" contrib/test_mail_outcome.py
 run "build" go build -tags notmuch -o "$tmp/aerc" .
 run "compose-thread end to end" contrib/test-compose-thread "$tmp/aerc"
 echo "check: passed"

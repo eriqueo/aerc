@@ -16,17 +16,22 @@
         # Keep the upstream install/wrapper recipe, but hash this fork's deps.
         packages.default = pkgs.aerc.override {
           buildGoModule = recipe: pkgs.buildGoModule (finalAttrs:
-            (if builtins.isFunction recipe then recipe finalAttrs else recipe) // {
+            let base = if builtins.isFunction recipe then recipe finalAttrs else recipe;
+            in base // {
               src = self;
               version = "0.21.0";
               vendorHash = "sha256-E/DnfiHoDDNNoaNGZC/nvs8DiJ8F2+H2FzxpU7nK+bE=";
+              nativeCheckInputs = (base.nativeCheckInputs or [ ]) ++ [ pkgs.python3 pkgs.notmuch ];
+              postCheck = (base.postCheck or "") + ''
+                python3 contrib/test_mail_outcome.py
+              '';
             });
         };
 
         # Iterate without a rebuild: nix develop → make → ./aerc
         # Test everything before a merge: nix develop -c ./check
         devShells.default = pkgs.mkShell {
-          packages = with pkgs; [ go gnumake scdoc notmuch tmux ripgrep ];
+          packages = with pkgs; [ go gnumake scdoc notmuch tmux ripgrep python3 ];
         };
       });
 }

@@ -214,6 +214,7 @@ $(foreach t,$(wildcard templates/*),\
 $(eval $(call install_file,contrib/aerc.desktop,644,$(DESTDIR)$(PREFIX)/share/applications))
 $(eval $(call install_file,aerc,755,$(DESTDIR)$(BINDIR)))
 $(eval $(call install_file,contrib/carddav-query,755,$(DESTDIR)$(BINDIR)))
+$(eval $(call install_file,contrib/mail-outcome.py,755,$(DESTDIR)$(LIBEXECDIR)))
 
 $(sort $(dirs)):
 	mkdir -p $@
