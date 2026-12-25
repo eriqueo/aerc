@@ -59,6 +59,13 @@ func (db *DB) State() uint64 {
 	return lastmod
 }
 
+// Revision names the current content of the database: "<uuid> <lastmod>".
+// Messages that are added or changed later have a higher lastmod.
+func (db *DB) Revision() string {
+	uuid, lastmod := db.db.Revision()
+	return fmt.Sprintf("%s %d", uuid, lastmod)
+}
+
 // getQuery returns a query based on the provided query string.
 // It also configures the query as specified on the worker
 func (db *DB) newQuery(query string) (*notmuch.Query, error) {

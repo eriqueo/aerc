@@ -208,7 +208,7 @@ func typed(t *testing.T) *Composer {
 
 func TestMailThatWasSentBeforeTheRestartIsFinished(t *testing.T) {
 	c := typed(t)
-	if err := c.Deliver(msg, []string{"Sent"}, []string{"true"}); err != nil {
+	if err := c.Deliver(msg, []string{"Sent"}, []string{"true"}, false); err != nil {
 		t.Fatal(err)
 	}
 	open, notice, actions := c.restart(t)
@@ -236,7 +236,7 @@ func TestMailThatWasSentBeforeTheRestartIsFinished(t *testing.T) {
 
 func TestMailThatFailedBeforeTheRestartIsOpen(t *testing.T) {
 	c := typed(t)
-	if err := c.Deliver(msg, nil, []string{"sh", "-c", "echo 550 no; exit 1"}); err == nil {
+	if err := c.Deliver(msg, nil, []string{"sh", "-c", "echo 550 no; exit 1"}, false); err == nil {
 		t.Fatal("no error")
 	}
 	open, notice, _ := c.restart(t)
@@ -250,7 +250,7 @@ func TestMailThatFailedBeforeTheRestartIsOpen(t *testing.T) {
 
 func TestMailWithUnknownResultSaysSo(t *testing.T) {
 	c := typed(t)
-	if err := c.Deliver(msg, nil, []string{"sh", "-c", "kill -9 $PPID"}); err == nil {
+	if err := c.Deliver(msg, nil, []string{"sh", "-c", "kill -9 $PPID"}, false); err == nil {
 		t.Fatal("no error")
 	}
 	open, notice, _ := c.restart(t)
@@ -294,5 +294,70 @@ func TestDiskThatFillsUpWhileTypingIsNoticedOnce(t *testing.T) {
 	}
 	if got := len(Notices()) - old; got != 1 {
 		t.Fatalf("%d notices, want 1", got)
+	}
+}
+
+// A sender that was killed by a signal may have delivered the mail before.
+func TestKilledSenderIsNotAFailure(t *testing.T) {
+	c := typed(t)
+	err := c.Deliver(msg, nil, []string{"sh", "-c", "kill -9 $$"}, false)
+	if !errors.Is(err, spool.ErrUnknown) {
+		t.Fatalf("err = %v, want ErrUnknown", err)
+	}
+	// It is sent again, and that attempt fails for certain.
+	c.SetSending(true)
+	if err := c.Deliver(msg, nil, []string{"false"}, false); err == nil {
+		t.Fatal("no error")
+	}
+	open, _, _ := c.restart(t)
+	if open == nil || !open.MaybeSent() {
+		t.Fatal("the first attempt is forgotten")
+	}
+}
+
+func TestMailIsNotSentWithoutARecord(t *testing.T) {
+	c := typed(t)
+	if err := os.Chmod(c.draft.Dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(c.draft.Dir, 0o700) })
+	sent := filepath.Join(t.TempDir(), "sent")
+	if err := c.Deliver(msg, nil, []string{"touch", sent}, false); !errors.Is(err, spool.ErrNotStarted) {
+		t.Fatalf("err = %v, want ErrNotStarted", err)
+	}
+	if _, err := os.Stat(sent); err == nil {
+		t.Fatal("sent without asking")
+	}
+	if err := c.Deliver(msg, nil, []string{"touch", sent}, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sent); err != nil {
+		t.Fatal("not sent although the user wants it")
+	}
+}
+
+func TestStoredDraftIsOpenOnlyOnce(t *testing.T) {
+	c := typed(t)
+	c.restart(t)
+	acct := c.acct
+	if open, _ := SelectDraft(acct, "other"); open {
+		t.Fatal("another draft is not open")
+	}
+	NewTab(&StatusLine{}, "list")
+	open, err := SelectDraft(acct, "stored")
+	if !open || err != nil {
+		t.Fatalf("open = %v (%v), want the recovered tab", open, err)
+	}
+	r, ok := aerc.SelectedTabContent().(*Composer)
+	if !ok {
+		t.Fatal("the tab was not selected")
+	}
+	aerc.RemoveTab(r, false) // what :send does
+	if open, err := SelectDraft(acct, "stored"); !open || err == nil {
+		t.Fatalf("open = %v (%v), want to hear that it is being sent", open, err)
+	}
+	r.Close()
+	if open, _ := SelectDraft(acct, "stored"); open {
+		t.Fatal("a closed draft cannot be opened again")
 	}
 }

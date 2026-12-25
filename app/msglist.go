@@ -90,6 +90,7 @@ func (ml *MessageList) Draw(ctx *ui.Context) {
 		}
 		return
 	}
+	store.Drawn()
 
 	ml.SetOffset(uiConfig.MsglistScrollOffset)
 	ml.UpdateScroller(ml.height, len(store.Uids()))

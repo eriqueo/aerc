@@ -29,13 +29,14 @@ func SendmailCommand(uri *url.URL, rcpts []*mail.Address) (args []string, ok boo
 }
 
 // Run gives the complete message to a command that sends it. The command does
-// not depend on aerc: it reads a file, and entry records the result.
+// not depend on aerc: it reads a file, and entry records the result. The error
+// is spool.ErrNotStarted if entry cannot do that and nothing was sent.
 func Run(entry *spool.Entry, args []string, message []byte) error {
 	// Mail wants CRLF at the end of every line.
 	message = bytes.ReplaceAll(message, []byte("\r\n"), []byte("\n"))
 	message = bytes.ReplaceAll(message, []byte("\n"), []byte("\r\n"))
 	if err := entry.Write("input", message); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", spool.ErrNotStarted, err)
 	}
 	output, err := entry.Run(nil, args...)
 	if err != nil && output != "" {

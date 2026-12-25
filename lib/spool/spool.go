@@ -9,6 +9,7 @@ package spool
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,12 +23,24 @@ import (
 	"git.sr.ht/~rjarry/aerc/lib/xdg"
 )
 
-const lockName = "lock"
+const (
+	lockName  = "lock"
+	ownerName = "owner"
+)
 
 type Entry struct {
 	Dir  string
 	lock *os.File
+	// Also locked, but no child inherits it: tells whether aerc is alive.
+	owner *os.File
 }
+
+// How Run can fail other than by a command that says that it failed.
+var (
+	ErrNotStarted = errors.New("not started")
+	// ErrUnknown means that the command may have done its work.
+	ErrUnknown = errors.New("nobody knows whether it worked")
+)
 
 func root(kind string) string {
 	return xdg.StatePath("aerc", kind)
@@ -62,7 +75,7 @@ func create(parent string) (*Entry, error) {
 	name := strconv.FormatInt(time.Now().UnixNano(), 10) +
 		"-" + strings.TrimPrefix(filepath.Base(tmp), ".new-")
 	if err := os.Rename(tmp, filepath.Join(parent, name)); err != nil {
-		e.lock.Close()
+		e.Release()
 		os.RemoveAll(tmp)
 		return nil, err
 	}
@@ -94,7 +107,26 @@ func lock(dir string, how int) (*Entry, error) {
 		f.Close()
 		return nil, err
 	}
-	return &Entry{Dir: dir, lock: f}, nil
+	e := &Entry{Dir: dir, lock: f}
+	// Free by now, but for someone who looks at it. See aercIsAlive.
+	if e.owner, err = os.OpenFile(e.Path(ownerName), os.O_RDWR|os.O_CREATE, 0o600); err == nil {
+		err = syscall.Flock(int(e.owner.Fd()), syscall.LOCK_EX)
+	}
+	if err != nil {
+		log.Warnf("%s: %v", dir, err)
+	}
+	return e, nil
+}
+
+// aercIsAlive tells whether the aerc that has the entry open still runs.
+func aercIsAlive(dir string) bool {
+	f, err := os.Open(filepath.Join(dir, ownerName))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return errors.Is(syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB),
+		syscall.EWOULDBLOCK)
 }
 
 // Orphans returns the entries whose owner is gone, oldest first. They now
@@ -106,7 +138,8 @@ func Orphans(kind string) []*Entry {
 
 // Recover returns what Orphans does. An entry whose command is still running,
 // maybe without its aerc, is handed to later if it ends and nobody finishes the
-// entry. later runs in its own goroutine. busy is the number of such entries.
+// entry. later runs in its own goroutine. busy is the number of such entries
+// whose aerc is gone: a living one deals with the result itself.
 // What another aerc has open and has not started stays with that aerc.
 func Recover(kind string, later func(*Entry)) (found []*Entry, busy int) {
 	found, owned := scan(kind)
@@ -114,7 +147,9 @@ func Recover(kind string, later func(*Entry)) (found []*Entry, busy int) {
 		if (&Entry{Dir: dir}).Status() != Unknown {
 			continue
 		}
-		busy++
+		if !aercIsAlive(dir) {
+			busy++
+		}
 		go func() {
 			defer log.PanicHandler()
 			if e, err := lock(dir, 0); err == nil {
@@ -196,32 +231,55 @@ echo $rc >"$dir/.exit.tmp" && mv "$dir/.exit.tmp" "$dir/exit"; exit $rc`
 
 // Run executes a command that must finish even if aerc does not. It reads the
 // file "input" of the entry, which has to be complete by now, and keeps the
-// entry owned until it ends.
+// entry owned until it ends. An exit status from 128 to 254 says that the result
+// is unknown; a shell reports a command that was killed like that.
 func (e *Entry) Run(env []string, args ...string) (output string, err error) {
-	// Forget an earlier attempt. "started" first: without it nothing counts.
-	for _, name := range []string{"started", "exit"} {
-		if err := os.Remove(e.Path(name)); err != nil && !os.IsNotExist(err) {
-			return "", err
-		}
-	}
-	in, err := os.Open(e.Path("input"))
-	if err != nil {
-		return "", err
-	}
-	defer in.Close()
-	out, err := os.Create(e.Path("output"))
-	if err != nil {
-		return "", err
-	}
-	defer out.Close()
 	cmd := exec.Command("sh", append([]string{"-c", runScript, "aerc", e.Dir}, args...)...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, out
 	cmd.Env = append(os.Environ(), env...)
 	// Closing the terminal must not stop it halfway.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.ExtraFiles = []*os.File{e.lock}
-	err = cmd.Run()
+	if err := e.connect(cmd); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrNotStarted, err)
+	}
+	defer cmd.Stdin.(*os.File).Close()
+	defer cmd.Stdout.(*os.File).Close()
+	if err = cmd.Run(); err == nil {
+		return e.Output(), nil
+	}
+	var exit *exec.ExitError
+	switch {
+	case e.Status() == NotStarted:
+		err = fmt.Errorf("%w: %w", ErrNotStarted, err)
+	case errors.As(err, &exit) && isUnknown(exit.ExitCode()):
+		err = fmt.Errorf("%w: %w", ErrUnknown, err)
+	}
 	return e.Output(), err
+}
+
+func (e *Entry) connect(cmd *exec.Cmd) error {
+	// Forget an earlier attempt. "started" first: without it nothing counts.
+	for _, name := range []string{"started", "exit"} {
+		if err := os.Remove(e.Path(name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	in, err := os.Open(e.Path("input"))
+	if err != nil {
+		return err
+	}
+	out, err := os.Create(e.Path("output"))
+	if err != nil {
+		in.Close()
+		return err
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, out
+	return nil
+}
+
+// isUnknown judges an exit status. -1 is a signal.
+func isUnknown(status int) bool {
+	return status < 0 || status >= 128 && status < 255
 }
 
 // Output returns what the command printed.
@@ -237,7 +295,11 @@ func (e *Entry) Status() Status {
 		return NotStarted
 	case err != nil:
 		return Unknown
-	case strings.TrimSpace(string(exit)) == "0":
+	}
+	switch rc, err := strconv.Atoi(strings.TrimSpace(string(exit))); {
+	case err != nil, isUnknown(rc):
+		return Unknown
+	case rc == 0:
 		return Succeeded
 	}
 	return Failed
@@ -246,11 +308,12 @@ func (e *Entry) Status() Status {
 // Remove deletes the entry: its work is done.
 func (e *Entry) Remove() error {
 	err := os.RemoveAll(e.Dir)
-	e.lock.Close()
+	e.Release()
 	return err
 }
 
 // Release gives the entry up without deleting it.
 func (e *Entry) Release() {
+	e.owner.Close() // nil is fine
 	e.lock.Close()
 }

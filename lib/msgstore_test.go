@@ -464,17 +464,53 @@ func TestListIsChangingUntilTheNewRowsAreThere(t *testing.T) {
 	}
 }
 
+// revision marks a list as made from a state of the database.
+func revision(name string, list *types.DirectoryThreaded) *types.DirectoryThreaded {
+	list.Revision = name
+	return list
+}
+
+func wantListed(t *testing.T, store *MessageStore, revision string, want ...models.UID) {
+	t.Helper()
+	got := store.Listed()
+	if uids := slices.Sorted(slices.Values(got.Uids)); got.Revision != revision ||
+		!slices.Equal(slices.Compact(uids), want) {
+		t.Fatalf("listed %q at %q, want %q at %q", uids, got.Revision, want, revision)
+	}
+}
+
+func TestListedIsWhatWasOnScreen(t *testing.T) {
+	store := testStore(t, config.UIConfig{ThreadingEnabled: true})
+	store.Update(revision("1", threaded(conversation("a", "a2"), conversation("b"))))
+	store.Drawn()
+	// A message is open, and a reply arrives behind it.
+	store.Update(revision("2", threaded(conversation("a", "a2", "late"), conversation("b"))))
+	wantListed(t, store, "1", "a", "a2", "b")
+	store.Drawn()
+	// What this update does not show is still new.
+	wantListed(t, store, "1", "a", "a2", "b", "late")
+
+	store.Update(&types.OpenDirectory{})
+	first := revision("3", threaded(conversation("a")))
+	first.Partial = true
+	store.FirstOnUpdate()
+	store.Update(first)
+	store.Drawn()
+	wantListed(t, store, "3", "a")
+	store.Update(revision("3", threaded(conversation("a"), conversation("b"))))
+	store.Update(revision("4", threaded(conversation("a"), conversation("b"))))
+	store.Drawn()
+	wantListed(t, store, "3", "a", "b")
+}
+
+// Mail that a filter hides may have arrived after the filter was set.
 func TestFilterRemembersWhatTheFolderShowed(t *testing.T) {
 	store := testStore(t, config.UIConfig{ThreadingEnabled: true})
 	store.Sort(nil, nil)
-	store.Update(threaded(conversation("a", "a2"), conversation("b")))
-	if got := store.Unfiltered(); got != nil {
-		t.Fatalf("without a filter: %q", got)
-	}
+	store.Update(revision("1", threaded(conversation("a", "a2"), conversation("b"))))
 	store.SetFilter(&types.SearchCriteria{Terms: []string{"x"}})
 	store.Sort(nil, nil)
-	store.Update(threaded(conversation("a")))
-	if got := store.Unfiltered(); !slices.Contains(got, "a2") || !slices.Contains(got, "b") {
-		t.Fatalf("the user saw a2 and b, got %q", got)
-	}
+	store.Update(revision("2", threaded(conversation("a"))))
+	store.Drawn()
+	wantListed(t, store, "1", "a", "a2", "b")
 }

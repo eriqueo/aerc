@@ -132,6 +132,8 @@ type DirectoryThreaded struct {
 	// Partial is set if these are only the newest threads and the complete
 	// list follows.
 	Partial bool
+	// Revision of the database that the list was made from, or empty.
+	Revision string
 }
 
 type CreateDirectory struct {
@@ -260,6 +262,8 @@ type DirectoryInfo struct {
 type DirectoryContents struct {
 	Message
 	Uids []models.UID
+	// Revision of the database that the list was made from, or empty.
+	Revision string
 }
 
 type SearchResults struct {

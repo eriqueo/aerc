@@ -298,3 +298,56 @@ func TestMessageOpensWhileListIsLoading(t *testing.T) {
 	}
 	<-w.w.Actions()
 }
+
+// Commands use the revision to tell mail that arrived after the list was made
+// from mail that the list does not show.
+func TestListNamesItsRevision(t *testing.T) {
+	w := testWorker(t, conversations...)
+	for name, fetch := range map[string]func() error{
+		"threads": func() error {
+			return w.handleFetchDirectoryThreaded(&types.FetchDirectoryThreaded{Context: context.Background()})
+		},
+		"messages": func() error {
+			return w.handleFetchDirectoryContents(&types.FetchDirectoryContents{Context: context.Background()})
+		},
+	} {
+		got, err := messages(w, fetch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lists := 0
+		for _, msg := range got {
+			revision := ""
+			switch msg := msg.(type) {
+			case *types.DirectoryThreaded:
+				revision = msg.Revision
+			case *types.DirectoryContents:
+				revision = msg.Revision
+			default:
+				continue
+			}
+			lists++
+			uuid, lastmod, _ := strings.Cut(revision, " ")
+			count := func(query string) string {
+				out, err := exec.Command("notmuch", "--uuid="+uuid, "count", query).Output()
+				if err != nil {
+					t.Fatalf("%s: revision %q: %v", name, revision, err)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			if err := exec.Command("notmuch", "tag", "+later", "id:c1").Run(); err != nil {
+				t.Fatal(err)
+			}
+			if old := count("lastmod:0.." + lastmod); old != "4" {
+				t.Fatalf("%s: %s messages are not newer than the list, want 4", name, old)
+			}
+			if err := exec.Command("notmuch", "tag", "-later", "id:c1").Run(); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		if lists == 0 {
+			t.Fatal("no list")
+		}
+	}
+}

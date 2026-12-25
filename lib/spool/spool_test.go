@@ -1,8 +1,10 @@
 package spool
 
 import (
+	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -145,5 +147,76 @@ func TestDraftOpenInAnotherAercIsNotWatched(t *testing.T) {
 	}
 	if left := Orphans("drafts"); len(left) != 1 {
 		t.Fatalf("%d drafts after the restart, want 1", len(left))
+	}
+}
+
+// A shell says 128 plus the signal when its command was killed: a sender may
+// have delivered the mail by then.
+func TestKilledCommandIsUnknown(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	e, err := Create("drafts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Write("input", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		command string
+		want    Status
+		unknown bool
+	}{
+		{"kill -9 $$", Unknown, true},
+		{"kill -9 $PPID", Unknown, true}, // the shell that watches it
+		{"exit 128", Unknown, true},
+		{"exit 75", Failed, false},
+		{"exit 255", Failed, false}, // ssh
+	} {
+		_, err := e.Run(nil, "sh", "-c", test.command)
+		if e.Status() != test.want || err == nil || errors.Is(err, ErrUnknown) != test.unknown {
+			t.Errorf("%s: status %v (%v)", test.command, e.Status(), err)
+		}
+	}
+}
+
+func TestNothingRunsWithoutARecord(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	e, err := Create("drafts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Write("input", nil); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = e.Run(nil, "sh", "-c", "kill -9 $$") // leaves a record behind
+	if err := os.Chmod(e.Dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(e.Dir, 0o700) }()
+	ran := filepath.Join(t.TempDir(), "ran")
+	if _, err := e.Run(nil, "touch", ran); !errors.Is(err, ErrNotStarted) {
+		t.Fatalf("err = %v, want ErrNotStarted", err)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("it ran, but the next aerc would not know")
+	}
+}
+
+// Its aerc removes the entry when it is done, nobody hands over a result.
+func TestWorkOfALivingAercIsNotAnnounced(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	e, err := Create("drafts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Write("started", nil); err != nil {
+		t.Fatal(err)
+	}
+	if left, busy := Recover("drafts", func(*Entry) {}); len(left) != 0 || busy != 0 {
+		t.Fatalf("left=%d busy=%d, want nothing to wait for", len(left), busy)
+	}
+	e.owner.Close() // aerc is killed, its command is not
+	if left, busy := Recover("drafts", func(*Entry) {}); len(left) != 0 || busy != 1 {
+		t.Fatalf("left=%d busy=%d, want one to wait for", len(left), busy)
 	}
 }

@@ -41,6 +41,12 @@ type MessageStore struct {
 	withheld        map[models.UID]any
 	// The same before the user set a filter.
 	unfiltered []models.UID
+	// The database revision when the user opened the folder, see Listing. It does
+	// not follow the updates that come on their own.
+	since  string
+	opened bool // and the list is still on its way
+	// What the user had in front of him when the list was last on screen.
+	drawn *Listing
 	// The user asked for another list, or for the cursor to go to a search
 	// result, and does not see it yet. See Changing.
 	replacing bool
@@ -303,7 +309,7 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 
 	switch msg := msg.(type) {
 	case *types.OpenDirectory:
-		store.replacing = true
+		store.replacing, store.opened = true, true
 		store.Sort(store.sortCriteria, nil)
 		update = true
 	case *types.DirectoryContents:
@@ -322,6 +328,7 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 		store.Messages = newMap
 		store.settle()
 		store.reported, store.reportedThreads = msg.Uids, nil
+		store.keepRevision(msg.Revision, false)
 		store.keepUnfiltered()
 		store.uids = store.present(msg.Uids)
 		if store.builder != nil {
@@ -351,6 +358,7 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 		}
 		// include the messages that are hidden in folded threads
 		store.reported, store.reportedThreads = threadUids(msg.Threads), msg.Threads
+		store.keepRevision(msg.Revision, msg.Partial)
 		if !msg.Partial {
 			store.keepUnfiltered()
 		}
@@ -865,13 +873,46 @@ func (store *MessageStore) keepUnfiltered() {
 	}
 }
 
-// Unfiltered returns the folder as it was listed before the current filter
-// was set, and nothing if there is none.
-func (store *MessageStore) Unfiltered() []models.UID {
-	if store.filter == nil {
-		return nil
+func (store *MessageStore) keepRevision(revision string, partial bool) {
+	if store.since == "" || store.opened && store.fetchFilter == nil {
+		store.since = revision
+		store.opened = store.opened && partial
 	}
-	return store.unfiltered
+}
+
+// Listing tells which mail is not a surprise to the user: the messages in Uids,
+// and others that were there when he opened the folder, at Revision. Mail that
+// arrived later and is not in Uids does not match the folder or the filter, and
+// nothing told him about it.
+type Listing struct {
+	Uids     []models.UID
+	Revision string
+}
+
+func (store *MessageStore) listing() Listing {
+	if store.filter == nil {
+		return Listing{store.reported, store.since}
+	}
+	return Listing{slices.Concat(store.reported, store.unfiltered), store.since}
+}
+
+// Drawn records that the list as it is now was on screen.
+func (store *MessageStore) Drawn() {
+	listing := store.listing()
+	store.drawn = &listing
+}
+
+// Listed returns the list that was last on screen. The current one may contain
+// mail that arrived behind an open message.
+func (store *MessageStore) Listed() Listing {
+	if store.drawn != nil {
+		return *store.drawn
+	}
+	listing := store.listing()
+	if len(listing.Uids) > 0 || listing.Revision != "" {
+		store.drawn = &listing // a message was opened without the list
+	}
+	return listing
 }
 
 // Changing tells that the row under the cursor is not the one the user asked
@@ -1325,7 +1366,7 @@ func (store *MessageStore) ResetList() {
 	store.threadsMutex.Unlock()
 	store.uids = nil
 	store.reported, store.reportedThreads = nil, nil
-	store.unfiltered = nil
+	store.unfiltered, store.drawn, store.since = nil, nil, ""
 	store.builder = nil
 	store.Messages = make(map[models.UID]*models.MessageInfo)
 	store.directoryContentsLoaded = false

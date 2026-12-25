@@ -12,6 +12,7 @@ import (
 	"github.com/emersion/go-message/mail"
 
 	"git.sr.ht/~rjarry/aerc/app"
+	"git.sr.ht/~rjarry/aerc/commands/account"
 	"git.sr.ht/~rjarry/aerc/config"
 	"git.sr.ht/~rjarry/aerc/lib"
 	"git.sr.ht/~rjarry/aerc/lib/spool"
@@ -58,7 +59,7 @@ func (r *actRig) do(uid models.UID, command string) *action {
 	a := &action{
 		label: "Archive", what: string(uid), store: r.store, acct: &app.AccountView{},
 		uids: []models.UID{uid}, input: []byte("Message-ID: <" + uid + ">\n\n"),
-		undo: "echo undo >>" + r.log(),
+		undo: "echo undo >>" + r.log(), listed: r.store.Listed(),
 	}
 	a.command = fmt.Sprintf("while ! test -e %s/open; do sleep .01; done; %s", r.dir, command)
 	if err := r.queue.add(a); err != nil {
@@ -249,7 +250,7 @@ func TestActionTellsWhichMessagesWereListed(t *testing.T) {
 	r := newActRig(t)
 	r.do("a", "cp $AERC_ACTION_DIR/seen "+r.log()+"; echo kept one >$AERC_ACTION_DIR/notice")
 	r.finish()
-	if got := r.logged(); got != "a" {
+	if got := r.logged(); got != "a b c" {
 		t.Fatalf("seen = %q", got)
 	}
 	if got := r.notice(); !strings.Contains(got, "kept one") {
@@ -300,4 +301,125 @@ func TestRestartReportsAnActionThatFailsLater(t *testing.T) {
 			t.Fatal("the failure was never reported")
 		}
 	}
+}
+
+// The first command changes every message of a conversation. The second one must
+// not take those that the list does not show for new mail.
+func TestLaterActionsKnowWhatEarlierOnesFound(t *testing.T) {
+	r := newActRig(t)
+	r.do("a", "printf 'old1\\nold2' >$AERC_ACTION_DIR/known")
+	r.do("a", "cp $AERC_ACTION_DIR/seen "+r.log())
+	r.finish()
+	if got := r.logged(); got != "a b c old1 old2" {
+		t.Fatalf("seen = %q", got)
+	}
+}
+
+func TestActionWithUnknownResultIsNotCalledFailed(t *testing.T) {
+	r := newActRig(t)
+	r.do("a", "echo no space left; exit 128")
+	r.finish()
+	if got := r.notice(); strings.Contains(got, "NOT saved") || !strings.Contains(got, "nobody knows") {
+		t.Fatalf("notice = %q", got)
+	}
+	if err := r.queue.revert(); err != nil {
+		t.Fatalf("it may have been done, but cannot be undone: %v", err)
+	}
+	r.finish()
+	if got := r.logged(); got != "undo" {
+		t.Fatalf("ran %q", got)
+	}
+}
+
+func TestUndoAfterARestartSaysWhyThereIsNothing(t *testing.T) {
+	r := newActRig(t)
+	if err := r.queue.revert(); err == nil || !strings.Contains(err.Error(), "until aerc closes") {
+		t.Fatalf("err = %v", err)
+	}
+	r.do("a", "true")
+	r.finish()
+	for range 2 {
+		err := r.queue.revert()
+		r.finish()
+		if err != nil && strings.Contains(err.Error(), "until aerc closes") {
+			t.Fatalf("err = %v, but nothing was lost", err)
+		}
+	}
+}
+
+func TestActionInTheViewerKnowsOnlyWhatWasListed(t *testing.T) {
+	a := newSafetyApp(t, "work")
+	acct := a.account("work")
+	log := filepath.Join(a.dir, "seen")
+	open := func(uid models.UID) *app.MessageViewer {
+		acct.Store().Select(uid)
+		if err := (account.ViewMessage{}).Execute([]string{"view-message"}); err != nil {
+			t.Fatal(err)
+		}
+		a.until("viewer", func() bool {
+			_, ok := app.SelectedTabContent().(*app.MessageViewer)
+			return ok
+		})
+		return app.SelectedTabContent().(*app.MessageViewer)
+	}
+	seen := func() []string {
+		_ = os.Remove(log)
+		err := Act{Keep: true, Command: "cp $AERC_ACTION_DIR/seen " + log}.Execute([]string{"act"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.until("action", func() bool { return len(queue.pending) == 0 })
+		data, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Fields(string(data))
+	}
+	mv := open("work-1")
+	b := a.backends["work"]
+	a.settle()
+	b.Lock()
+	b.mail = append(b.mail, safetyMessage("late", "zed", "late\n"))
+	b.Unlock()
+	acct.Store().Sort(nil, nil)
+	a.until("late mail", func() bool { return len(acct.Store().Uids()) == 4 })
+	if got := seen(); slices.Contains(got, "late") || !slices.Contains(got, "work-2") {
+		t.Fatalf("seen = %q, but nothing told about the late mail", got)
+	}
+	app.RemoveTab(mv, true)
+	acct.Store().Drawn()
+	if got := seen(); !slices.Contains(got, "late") {
+		t.Fatalf("seen = %q after the list was on screen again", got)
+	}
+}
+
+func TestRecallGoesToTheTabThatIsOpen(t *testing.T) {
+	a := newSafetyApp(t, "work")
+	recall := func() {
+		app.SelectTab("work")
+		if err := (Recall{Force: true, SkipEditor: true}).Execute([]string{"recall"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	composers := func() (n int) {
+		for i := 0; app.GetTab(i) != nil; i++ {
+			if _, ok := app.GetTab(i).Content.(*app.Composer); ok {
+				n++
+			}
+		}
+		return n
+	}
+	recall()
+	recall() // before the first one is there
+	first := a.waitComposer()
+	a.settle()
+	recall()
+	a.settle()
+	if n := composers(); n != 1 {
+		t.Fatalf("%d tabs with the same draft", n)
+	}
+	if app.SelectedTabContent() != ui.Drawable(first) {
+		t.Fatal("the open tab was not selected")
+	}
+	app.RemoveTab(first, true)
 }

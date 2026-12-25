@@ -68,6 +68,9 @@ func NewMessageStoreView(messageInfo *models.MessageInfo, setSeen bool,
 	store *MessageStore, pgp crypto.Provider, decryptKeys openpgp.PromptFunction,
 	innerCb func(MessageView, error),
 ) {
+	if store != nil {
+		store.Listed() // before mail arrives behind the message
+	}
 	cb := func(msv MessageView, err error) {
 		if msv != nil && setSeen && err == nil &&
 			!messageInfo.Flags.Has(models.SeenFlag) {

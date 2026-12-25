@@ -759,6 +759,7 @@ func (c *Composer) Close() {
 		os.Remove(path)
 		c.email = nil
 	}
+	openDrafts.remove(c)
 	c.closeDraft()
 	if c.editor != nil {
 		c.editor.Destroy()

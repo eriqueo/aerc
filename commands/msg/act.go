@@ -59,6 +59,8 @@ type action struct {
 	input   []byte
 	uids    []models.UID
 	keep    bool
+	listed  lib.Listing // what the user had in front of him
+	open    models.UID  // and the message in the viewer
 	store   *lib.MessageStore
 	acct    *app.AccountView
 	reverts *action
@@ -80,6 +82,10 @@ type actionInfo struct {
 type actionQueue struct {
 	pending  []*action
 	undoable []*action
+	// Messages that an earlier command found in a conversation and that were not
+	// new. That command changed them all, so the database cannot tell any more.
+	known []byte
+	acted bool // since aerc was started
 }
 
 var queue actionQueue
@@ -96,7 +102,7 @@ func (a Act) Execute(args []string) error {
 	}
 	act := &action{
 		label: a.Label, command: a.Command, undo: a.Undo, keep: a.Keep,
-		store: store, acct: acct,
+		listed: store.Listed(), store: store, acct: acct,
 	}
 	if act.label == "" {
 		act.label, _, _ = strings.Cut(a.Command, " ")
@@ -108,6 +114,7 @@ func (a Act) Execute(args []string) error {
 		if err != nil {
 			return err
 		}
+		act.open = info.Uid
 		act.collect([]models.UID{info.Uid}, info)
 	} else {
 		uids, err := h.markedOrSelectedUids()
@@ -238,15 +245,14 @@ func (a *action) save() error {
 	if err = a.entry.Write("info.json", info); err != nil {
 		return err
 	}
-	known := a.uids
-	if a.reverts == nil {
-		known = append(slices.Clone(known), a.store.Unfiltered()...)
-	}
 	var seen strings.Builder
-	for _, uid := range known {
+	for _, uid := range append([]models.UID{a.open}, a.listed.Uids...) {
 		seen.WriteString(string(uid) + "\n")
 	}
 	if err = a.entry.Write("seen", []byte(seen.String())); err != nil {
+		return err
+	}
+	if err = a.entry.Write("revision", []byte(a.listed.Revision)); err != nil {
 		return err
 	}
 	return a.entry.Write("input", a.input)
@@ -277,6 +283,7 @@ func (q *actionQueue) add(a *action) error {
 	q.pending = append(q.pending, a)
 	if a.undo != "" {
 		q.undoable = append(q.undoable, a)
+		q.acted = true
 	}
 	// A running action finishes on its own if aerc quits. One that still
 	// waits for its turn would not.
@@ -295,14 +302,21 @@ func (q *actionQueue) next() {
 	}
 	a := q.pending[0]
 	a.started = true
+	if a.err == nil && a.reverts == nil && len(q.known) > 0 {
+		seen, err := a.entry.Read("seen")
+		if err == nil {
+			err = a.entry.Write("seen", append(seen, q.known...))
+		}
+		if err != nil {
+			log.Warnf("action %s: %v", a.id, err)
+		}
+	}
 	mode.NoQuitDone()
 	go func() {
 		defer log.PanicHandler()
 		output, err := "", a.err
 		if err == nil {
-			// AERC_ACTION_DIR holds "seen", the IDs of the messages that were
-			// in the list. A command that leaves something undone says so in
-			// a file "notice".
+			// See the documentation of :act for the files in AERC_ACTION_DIR.
 			output, err = a.entry.Run([]string{
 				"AERC_ACTION=" + a.id, "AERC_ACTION_DIR=" + a.entry.Dir,
 			}, "sh", "-c", a.command)
@@ -321,6 +335,9 @@ func lastLine(output string) string {
 
 func (q *actionQueue) finish(a *action, output string, err error) {
 	notice, _ := a.entry.Read("notice")
+	if known, _ := a.entry.Read("known"); len(known) > 0 {
+		q.known = append(append(q.known, known...), '\n')
+	}
 	if e := a.entry.Remove(); e != nil {
 		log.Warnf("action %s: %v", a.id, e)
 	}
@@ -341,6 +358,16 @@ func (q *actionQueue) finish(a *action, output string, err error) {
 
 	if output = lastLine(output); output == "" {
 		output = err.Error()
+	}
+	if errors.Is(err, spool.ErrUnknown) {
+		// It can be undone or repeated, whatever happened.
+		app.PushNotice(fmt.Sprintf("%s: nobody knows whether it was saved, check it "+
+			"in the list: %s (%s)", a.label, output, a.what))
+		if a.reverts != nil {
+			q.undoable = append(q.undoable, a.reverts)
+		}
+		a.refresh()
+		return
 	}
 	app.PushNotice(fmt.Sprintf("%s was NOT saved: %s (%s)", a.label, output, a.what))
 	if !a.keep {
@@ -414,6 +441,9 @@ func (Undo) Execute(args []string) error {
 }
 
 func (q *actionQueue) revert() error {
+	if len(q.undoable) == 0 && !q.acted {
+		return errors.New("Nothing to undo: undo works only until aerc closes")
+	}
 	if len(q.undoable) == 0 {
 		return errors.New("Nothing to undo")
 	}

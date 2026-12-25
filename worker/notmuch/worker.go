@@ -776,6 +776,7 @@ func (w *worker) emitDirectoryContents(parent types.WorkerMessage) error {
 		log.Debugf("filter query: '%s'", query)
 		ctx = msg.Context
 	}
+	revision := w.db.Revision() // before the query: mail in between is not in the list
 	sortedUids, err := w.sortedUids(ctx, query, w.currentSortCriteria)
 	if errors.Is(err, context.Canceled) {
 		return err
@@ -783,8 +784,9 @@ func (w *worker) emitDirectoryContents(parent types.WorkerMessage) error {
 		return queryError(typed, err)
 	}
 	w.w.PostMessage(&types.DirectoryContents{
-		Message: types.RespondTo(parent),
-		Uids:    sortedUids,
+		Message:  types.RespondTo(parent),
+		Uids:     sortedUids,
+		Revision: revision,
 	}, nil)
 	return nil
 }
@@ -792,7 +794,7 @@ func (w *worker) emitDirectoryContents(parent types.WorkerMessage) error {
 // emitFirstThreads sends the top of a long list, so that there is something to
 // read while the worker is busy with the rest. The headers cannot be requested
 // before that is done, send them along.
-func (w *worker) emitFirstThreads(parent types.WorkerMessage, threads []*types.Thread) {
+func (w *worker) emitFirstThreads(parent types.WorkerMessage, threads []*types.Thread, revision string) {
 	const screen = 60
 	var uids []models.UID
 	for i := len(threads) - 1; i >= 0 && len(uids) < screen; i-- {
@@ -803,9 +805,10 @@ func (w *worker) emitFirstThreads(parent types.WorkerMessage, threads []*types.T
 	}
 	// the threads belong to the UI after this
 	w.w.PostMessage(&types.DirectoryThreaded{
-		Message: types.RespondTo(parent),
-		Threads: threads,
-		Partial: true,
+		Message:  types.RespondTo(parent),
+		Threads:  threads,
+		Partial:  true,
+		Revision: revision,
 	}, nil)
 	for _, uid := range uids[:min(screen, len(uids))] {
 		m, err := w.msgFromUid(uid)
@@ -844,9 +847,10 @@ func (w *worker) emitDirectoryThreaded(parent types.WorkerMessage) error {
 			infos = append(infos, notmuch.SortInfo(msg, criteria))
 		}
 	}
+	revision := w.db.Revision() // before the query: mail in between is not in the list
 	var first func([]*types.Thread)
 	if sorted {
-		first = func(threads []*types.Thread) { w.emitFirstThreads(parent, threads) }
+		first = func(threads []*types.Thread) { w.emitFirstThreads(parent, threads, revision) }
 	}
 	threads, err := w.db.ThreadsFromQuery(ctx, query, threadContext, collect, first,
 		func() { w.serveReads(query) })
@@ -870,8 +874,9 @@ func (w *worker) emitDirectoryThreaded(parent types.WorkerMessage) error {
 		types.SortThreadsBy(threads, uids)
 	}
 	w.w.PostMessage(&types.DirectoryThreaded{
-		Message: types.RespondTo(parent),
-		Threads: threads,
+		Message:  types.RespondTo(parent),
+		Threads:  threads,
+		Revision: revision,
 	}, nil)
 	w.listedQuery = query
 	return nil

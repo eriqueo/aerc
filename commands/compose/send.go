@@ -19,6 +19,7 @@ import (
 	"git.sr.ht/~rjarry/aerc/lib/hooks"
 	"git.sr.ht/~rjarry/aerc/lib/log"
 	"git.sr.ht/~rjarry/aerc/lib/send"
+	"git.sr.ht/~rjarry/aerc/lib/spool"
 	"git.sr.ht/~rjarry/aerc/lib/ui"
 	"git.sr.ht/~rjarry/aerc/models"
 	"git.sr.ht/~rjarry/aerc/worker/types"
@@ -181,7 +182,7 @@ func (s Send) checkAndSend(composer *app.Composer, header *mail.Header, uri *url
 					sendHelper(composer, header, uri, domain,
 						from, rcpts, tabName, s.CopyTo,
 						s.Archive, copyToReplied,
-						s.RequestDSN)
+						s.RequestDSN, false)
 				}
 			}, func(ctx context.Context, cmd string) ([]opt.Completion, string) {
 				var comps []opt.Completion
@@ -196,13 +197,30 @@ func (s Send) checkAndSend(composer *app.Composer, header *mail.Header, uri *url
 		app.PushPrompt(prompt)
 	} else {
 		sendHelper(composer, header, uri, domain, from, rcpts, tabName,
-			s.CopyTo, s.Archive, copyToReplied, s.RequestDSN)
+			s.CopyTo, s.Archive, copyToReplied, s.RequestDSN, false)
 	}
+}
+
+// sendUnrecorded asks what to do if a crash would bring the draft back as if it
+// had not been sent.
+func sendUnrecorded(reason error, send func()) {
+	app.PushNotice(fmt.Sprintf("Not sent yet: aerc cannot record that this mail is "+
+		"on its way (%v). If aerc crashes, the draft may come back although "+
+		"the mail was sent.", reason))
+	app.PushPrompt(app.NewPrompt("Send it anyway? [y/N] ",
+		func(text string) {
+			if text == "y" || text == "Y" {
+				send()
+			}
+		}, func(ctx context.Context, cmd string) ([]opt.Completion, string) {
+			return nil, ""
+		},
+	))
 }
 
 func sendHelper(composer *app.Composer, header *mail.Header, uri *url.URL, domain string,
 	from *mail.Address, rcpts []*mail.Address, tabName string, copyTo []string,
-	archive string, copyToReplied bool, requestDSN bool,
+	archive string, copyToReplied bool, requestDSN bool, unrecorded bool,
 ) {
 	command, isCommand, err := send.SendmailCommand(uri, rcpts)
 	if err != nil {
@@ -211,6 +229,7 @@ func sendHelper(composer *app.Composer, header *mail.Header, uri *url.URL, domai
 	}
 	// we don't want to block the UI thread while we are sending
 	// so we do everything in a goroutine and hide the composer from the user
+	maybeSent := composer.MaybeSent() // by an earlier attempt
 	if !isCommand {
 		// A command records its own progress.
 		composer.SetSending(true)
@@ -237,7 +256,7 @@ func sendHelper(composer *app.Composer, header *mail.Header, uri *url.URL, domai
 		if isCommand {
 			err := composer.WriteMessage(header, &copyBuf)
 			if err == nil {
-				err = composer.Deliver(copyBuf.Bytes(), folders, command)
+				err = composer.Deliver(copyBuf.Bytes(), folders, command, unrecorded)
 			}
 			failCh <- err
 			return
@@ -276,11 +295,28 @@ func sendHelper(composer *app.Composer, header *mail.Header, uri *url.URL, domai
 		err := <-failCh
 		if err != nil {
 			ui.QueueFunc(func() {
-				composer.SetSending(false)
-				app.PushError("Message not sent.") // instead of "Sending..."
+				unknown := errors.Is(err, spool.ErrUnknown)
+				composer.SetSending(maybeSent || unknown)
+				app.NewTab(composer, tabName)
+				// instead of "Sending..."
+				if unknown {
+					app.PushError("Nobody knows whether it was sent.")
+					app.PushNotice(fmt.Sprintf("The program that sends the mail "+
+						"was stopped (%v). It may have been sent: check Sent "+
+						"before you send it again. The mail is still open.", err))
+					return
+				}
+				app.PushError("Message not sent.")
+				if errors.Is(err, spool.ErrNotStarted) && !unrecorded {
+					sendUnrecorded(err, func() {
+						sendHelper(composer, header, uri, domain, from,
+							rcpts, tabName, copyTo, archive,
+							copyToReplied, requestDSN, true)
+					})
+					return
+				}
 				app.PushNotice(fmt.Sprintf(
 					"NOT sent: %v. The mail is still open, nothing is lost.", err))
-				app.NewTab(composer, tabName)
 			})
 			return
 		}

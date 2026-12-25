@@ -68,7 +68,15 @@ func (r Recall) Execute(args []string) error {
 
 	log.Debugf("Recalling message <%s>", msgInfo.Envelope.MessageId)
 
+	if open, err := app.SelectDraft(acct, msgInfo.Uid); open {
+		return err
+	}
+
 	addTab := func(composer *app.Composer) {
+		if open, _ := app.SelectDraft(acct, msgInfo.Uid); open {
+			composer.Close() // recalled twice before the first one opened
+			return
+		}
 		subject := msgInfo.Envelope.Subject
 		if subject == "" {
 			subject = "Recalled email"

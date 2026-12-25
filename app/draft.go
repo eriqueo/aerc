@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/emersion/go-message/mail"
@@ -236,8 +237,8 @@ func (c *Composer) SetSending(sending bool) {
 	c.saveDraft()
 }
 
-// MaybeSent tells that aerc died while this mail was on its way out, and that
-// nobody knows whether it arrived.
+// MaybeSent tells that an earlier attempt to send this mail ended in a way that
+// leaves open whether it arrived.
 func (c *Composer) MaybeSent() bool {
 	return c.sending
 }
@@ -250,10 +251,66 @@ func (c *Composer) SetResumes(uid models.UID)  { c.setOrigin(&c.resumes, uid) }
 
 func (c *Composer) setOrigin(field *models.UID, uid models.UID) {
 	*field = uid
+	if field == &c.resumes {
+		openDrafts.add(c)
+	}
 	if c.pristineState == c.savedDraft {
 		c.pristineState = "" // the user has not changed anything yet
 	}
 	c.saveDraft()
+}
+
+// openDrafts finds the composer that continues a stored draft. Two of them would
+// each send the mail, or store their own version of it.
+var openDrafts = draftSet{open: make(map[draftKey]*Composer)}
+
+type draftKey struct {
+	account string
+	uid     models.UID
+}
+
+type draftSet struct {
+	sync.Mutex // a composer is closed by the goroutine that sent it
+	open       map[draftKey]*Composer
+}
+
+func (s *draftSet) add(c *Composer) {
+	if c.resumes == "" {
+		return
+	}
+	s.Lock()
+	defer s.Unlock()
+	s.open[draftKey{c.acct.Name(), c.resumes}] = c
+}
+
+func (s *draftSet) remove(c *Composer) {
+	s.Lock()
+	defer s.Unlock()
+	key := draftKey{c.acct.Name(), c.resumes}
+	if s.open[key] == c {
+		delete(s.open, key)
+	}
+}
+
+// SelectDraft goes to the tab where a stored draft is already open, also if it
+// was recovered after a crash. It returns false if there is none, and an error
+// if the draft is on its way out.
+func SelectDraft(acct *AccountView, uid models.UID) (bool, error) {
+	openDrafts.Lock()
+	c := openDrafts.open[draftKey{acct.Name(), uid}]
+	openDrafts.Unlock()
+	if c == nil {
+		return false, nil
+	}
+	for i := 0; ; i++ {
+		switch tab := aerc.tabs.Get(i); {
+		case tab == nil:
+			return true, errors.New("This draft is just being sent or saved")
+		case tab.Content == ui.Drawable(c):
+			aerc.SelectTabIndex(i)
+			return true, nil
+		}
+	}
 }
 
 // settle does for a recovered mail what OnClose callbacks do otherwise.
@@ -282,24 +339,29 @@ type delivery struct {
 }
 
 // Deliver sends the complete message with a command. The result is recorded next
-// to the draft for the case that aerc is gone by then.
-func (c *Composer) Deliver(message []byte, folders []string, args []string) error {
-	entry := c.draft
+// to the draft for the case that aerc is gone by then. If that is impossible,
+// nothing is sent and the error is spool.ErrNotStarted. With unrecorded, a full
+// or read-only disk does not stop the mail, but the next aerc may offer the
+// draft as if it was never sent: ask before.
+func (c *Composer) Deliver(message []byte, folders []string, args []string, unrecorded bool) error {
 	info, err := json.Marshal(&delivery{folders})
 	if err != nil {
 		return err
 	}
-	if err = entry.Write("input", message); err == nil {
-		err = entry.Write(deliveryInfo, info)
+	if err = c.draft.Write(deliveryInfo, info); err != nil {
+		err = fmt.Errorf("%w: %w", spool.ErrNotStarted, err)
+	} else {
+		err = send.Run(c.draft, args, message)
 	}
+	if !unrecorded || !errors.Is(err, spool.ErrNotStarted) {
+		return err
+	}
+	log.Warnf("draft %s: %v", c.draft.Dir, err)
+	entry, err := spool.CreateTemp()
 	if err != nil {
-		// A full or read-only disk must not stop the mail.
-		log.Warnf("draft %s: %v", entry.Dir, err)
-		if entry, err = spool.CreateTemp(); err != nil {
-			return err
-		}
-		defer func() { _ = entry.Remove() }()
+		return err
 	}
+	defer func() { _ = entry.Remove() }()
 	return send.Run(entry, args, message)
 }
 
@@ -344,7 +406,7 @@ func recoverDrafts(left []*spool.Entry) {
 		c.Tab = NewBackgroundTab(c, "Recovered: "+subject)
 		switch {
 		case c.MaybeSent():
-			PushNotice(fmt.Sprintf("aerc stopped while sending %q. "+
+			PushNotice(fmt.Sprintf("It is not known whether %q was sent. "+
 				"Check Sent before you send it again. It is open in the next tab.",
 				subject))
 		case entry.Status() == spool.Failed:
@@ -510,9 +572,8 @@ func recoverComposer(entry *spool.Entry) (*Composer, error) {
 		draft:         entry,
 		pristineState: saved.PristineState,
 		pristineBody:  saved.PristineBody,
-		// Known to have failed is better than unknown.
-		sending: entry.Status() == spool.Unknown ||
-			(saved.Sending && entry.Status() == spool.NotStarted),
+		// An attempt that failed for certain says nothing about the one before.
+		sending:  saved.Sending || entry.Status() == spool.Unknown,
 		answers:  saved.Answers,
 		forwards: saved.Forwards,
 		resumes:  saved.Resumes,
@@ -554,6 +615,7 @@ func recoverComposer(entry *spool.Entry) (*Composer, error) {
 	c.review = newReviewMessage(c, nil)
 	c.updateGrid()
 	c.saveDraft()
+	openDrafts.add(c)
 	mode.NoQuit()
 	return c, nil
 }

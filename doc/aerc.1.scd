@@ -324,12 +324,23 @@ message list, the message in the message viewer, etc).
 	are written to its standard input, in mbox format when there are several.
 	Commands run one at a time, in order, and finish even if aerc is closed.
 	If one fails, the conversations return and a notice with the last line of
-	its output stays on screen until *<Esc>*.
+	its output stays on screen until *<Esc>*. An exit status from 128 to 254, or
+	a signal, means that nobody knows whether it worked; aerc says so and reads
+	the list again.
 
-	*AERC_ACTION_DIR* is a directory for the command. The file _seen_ lists the
-	IDs of the messages that were in the list, one per line, so that the command
-	can leave mail alone that arrived later. What the command writes to a file
-	_notice_ is shown until *<Esc>*, even if it succeeds.
+	*AERC_ACTION_DIR* is a directory for the command, with these files:
+
+	_seen_: IDs of the messages that were in the list when it was last on screen,
+	one per line. With it, the command can leave mail alone that arrived later.
+
+	_revision_: The UUID and _lastmod_ of the notmuch database when the folder
+	was opened, or nothing with other backends. Messages that are not in _seen_
+	but are not newer are old mail that the folder or a search does not show.
+
+	_known_: Written by the command. IDs that it found not to be new. They are
+	added to _seen_ for later commands, because this one may have changed them.
+
+	_notice_: Written by the command. Shown until *<Esc>*, even if it succeeds.
 
 	It does nothing while another folder, filter or search result is loading.
 
@@ -346,7 +357,8 @@ message list, the message in the message viewer, etc).
 
 *:undo*
 	Reverts the last *:act* that has an undo command. An action that has not
-	started yet is cancelled instead. Repeat to go further back.
+	started yet is cancelled instead. Repeat to go further back. aerc forgets
+	the actions when it closes.
 
 *:archive* [*-m* _<strategy>_] _<scheme>_
 	Moves the selected message to the archive. The available schemes are:
