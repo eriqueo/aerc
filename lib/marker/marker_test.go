@@ -138,3 +138,19 @@ func TestMarker_MarkOutOfBound(t *testing.T) {
 		}
 	}
 }
+
+func TestMarker_VisualMarkSkipsMailThatArrives(t *testing.T) {
+	m, up := createMarker()
+	m.ToggleVisualMark(true) // on "2"
+	up.idx = 2
+	m.UpdateVisualMark()
+	up.uids = []models.UID{"1", "2", "new", "3", "4"}
+	up.idx = 3
+	m.UpdateVisualMark()
+	if m.IsMarked("new") {
+		t.Error("mail that arrived inside the range was marked unseen")
+	}
+	if !m.IsMarked("2") || !m.IsMarked("3") {
+		t.Error("the chosen messages lost their marks")
+	}
+}

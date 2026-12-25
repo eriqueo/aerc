@@ -37,6 +37,9 @@ type controller struct {
 	visualMarkMode bool
 	visualBaseMtx  sync.RWMutex
 	visualBase     map[models.UID]struct{}
+	// The messages listed when visual mode started. Mail that arrives inside
+	// the range later was never chosen.
+	visualKnown map[models.UID]struct{}
 }
 
 // New returns a new Marker
@@ -153,6 +156,10 @@ func (mc *controller) ToggleVisualMark(clear bool) {
 			mc.marked[mc.visualStartUID] = struct{}{}
 			mc.markedMtx.Unlock()
 			mc.visualBase = make(map[models.UID]struct{})
+			mc.visualKnown = make(map[models.UID]struct{}, len(uids))
+			for _, uid := range uids {
+				mc.visualKnown[uid] = struct{}{}
+			}
 			mc.markedMtx.RLock()
 			defer mc.markedMtx.RUnlock()
 			mc.visualBaseMtx.Lock()
@@ -202,7 +209,9 @@ func (mc *controller) UpdateVisualMark() {
 		mc.marked[uid] = struct{}{}
 	}
 	for _, uid := range visUids {
-		mc.marked[uid] = struct{}{}
+		if _, known := mc.visualKnown[uid]; known {
+			mc.marked[uid] = struct{}{}
+		}
 	}
 }
 
