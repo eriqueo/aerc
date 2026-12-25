@@ -78,6 +78,14 @@ func TestQuitAsksOnlyWhenSomethingWouldBeLost(t *testing.T) {
 		closes(string(reason) + " is over")
 	}
 
+	mode.NoQuit(mode.Draft)
+	mode.NoQuit(mode.Sending)
+	if got := mode.AtRisk(); !slices.Equal(got, []mode.Reason{mode.Sending}) {
+		t.Fatalf("one mail that is being sent is listed as %q", got)
+	}
+	mode.NoQuitDone(mode.Sending)
+	mode.NoQuitDone(mode.Draft)
+
 	queue.undoable = []*action{{store: r.store}}
 	asks("an undo is possible")
 	queue.undoable = nil

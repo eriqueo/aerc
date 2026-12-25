@@ -41,7 +41,12 @@ func AtRisk() []Reason {
 	defer mu.Unlock()
 	var reasons []Reason
 	for _, reason := range []Reason{Sending, Saving, Draft} {
-		if noquit[reason] > 0 {
+		count := noquit[reason]
+		if reason == Draft {
+			// The mail that is being sent still counts as a draft.
+			count -= noquit[Sending]
+		}
+		if count > 0 {
 			reasons = append(reasons, reason)
 		}
 	}

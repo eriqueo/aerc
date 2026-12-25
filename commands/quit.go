@@ -66,5 +66,5 @@ func quitQuestion(atRisk []mode.Reason) string {
 	for i, reason := range atRisk {
 		names[i] = string(reason)
 	}
-	return fmt.Sprintf("Not finished: %s. Quit? [y/N] ", strings.Join(names, ", "))
+	return fmt.Sprintf("Unfinished: %s. Quit? [y/N] ", strings.Join(names, ", "))
 }
