@@ -316,7 +316,7 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 		store.directoryContentsLoaded = true
 		store.listReplaced(previous)
 	case *types.DirectoryThreaded:
-		if msg.Partial && len(store.uids) > 0 && store.cursorHint != cursorFirst {
+		if msg.Partial && len(store.uids) > 0 && store.cursorHint == cursorKeep {
 			// Do not shrink the list that is on screen for a moment, the
 			// cursor could be anywhere in it.
 			return

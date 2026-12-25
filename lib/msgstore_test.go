@@ -246,7 +246,7 @@ func TestOldReplyDoesNotEndLoading(t *testing.T) {
 	}
 }
 
-func TestPartialListOnlyFillsAnEmptyList(t *testing.T) {
+func TestPartialListNeverInterruptsReading(t *testing.T) {
 	partial := func() *types.DirectoryThreaded {
 		msg := threaded(conversation("a"), conversation("b"))
 		msg.Partial = true
@@ -265,6 +265,14 @@ func TestPartialListOnlyFillsAnEmptyList(t *testing.T) {
 	store.Update(partial())
 	checkUids(t, store, "a", "b", "c", "d")
 	checkSelected(t, store, "d")
+
+	// a filter shows the first matches at once
+	store.SetFilter(&types.SearchCriteria{})
+	store.Update(partial())
+	checkUids(t, store, "a", "b")
+	checkSelected(t, store, "a")
+	store.Update(threaded(conversation("a"), conversation("b"), conversation("c")))
+	store.Select("c")
 
 	// back to the top, as after clearing a filter
 	store.FirstOnUpdate()
