@@ -251,7 +251,26 @@ func (acct *AccountView) SelectedDirectory() string {
 	return acct.dirlist.Selected()
 }
 
+// The user pressed a key for a row that is not on screen yet. Whatever is
+// under the cursor now is not what he meant.
+var errListChanging = errors.New("The list was still loading. Nothing was done, press it again.")
+
+func (acct *AccountView) listChanging() bool {
+	store := acct.Store()
+	return (acct.dirlist != nil && acct.dirlist.IsOpening()) ||
+		(store != nil && store.Changing())
+}
+
+// SelectedMessage returns the message to act on.
 func (acct *AccountView) SelectedMessage() (*models.MessageInfo, error) {
+	if acct.listChanging() {
+		return nil, errListChanging
+	}
+	return acct.ShownMessage()
+}
+
+// ShownMessage returns the message under the cursor, only to describe it.
+func (acct *AccountView) ShownMessage() (*models.MessageInfo, error) {
 	if acct.msglist == nil || acct.msglist.Store() == nil {
 		return nil, errors.New("init in progress")
 	}
@@ -266,6 +285,9 @@ func (acct *AccountView) SelectedMessage() (*models.MessageInfo, error) {
 }
 
 func (acct *AccountView) MarkedMessages() ([]models.UID, error) {
+	if acct.listChanging() {
+		return nil, errListChanging
+	}
 	if store := acct.Store(); store != nil {
 		return store.Marker().Marked(), nil
 	}
@@ -812,7 +834,7 @@ func (acct *AccountView) ToggleHeaders() {
 	if acct.splitSize == 0 {
 		return
 	}
-	msg, err := acct.SelectedMessage()
+	msg, err := acct.ShownMessage()
 	if err != nil {
 		log.Debugf("split: load message error: %v", err)
 	}
@@ -840,7 +862,7 @@ func (acct *AccountView) Split(n int) {
 	acct.grid.AddChild(ui.NewBordered(acct.msglist, ui.BORDER_BOTTOM, acct.UiConfig())).At(0, 1)
 	acct.split, _ = NewMessageViewer(acct, nil)
 	acct.grid.AddChild(acct.split).At(1, 1)
-	msg, err := acct.SelectedMessage()
+	msg, err := acct.ShownMessage()
 	if err != nil {
 		log.Debugf("split: load message error: %v", err)
 	}
@@ -867,7 +889,7 @@ func (acct *AccountView) Vsplit(n int) {
 	acct.grid.AddChild(ui.NewBordered(acct.msglist, ui.BORDER_RIGHT, acct.UiConfig())).At(0, 1)
 	acct.split, _ = NewMessageViewer(acct, nil)
 	acct.grid.AddChild(acct.split).At(0, 2)
-	msg, err := acct.SelectedMessage()
+	msg, err := acct.ShownMessage()
 	if err != nil {
 		log.Debugf("split: load message error: %v", err)
 	}

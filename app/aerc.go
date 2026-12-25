@@ -44,6 +44,10 @@ type Aerc struct {
 	beep        func()
 	dialog      ui.DrawableInteractive
 
+	// typed while a command was opening something, see HoldKeys
+	holding  int
+	heldKeys []vaxis.Event
+
 	// which-key popover state. whichKeyAt is the time the popover becomes
 	// visible (now + which-key-delay), set when a chord first goes incomplete;
 	// whichKeyTimer just forces a redraw at that boundary. Both are only
@@ -186,18 +190,64 @@ func (aerc *Aerc) Focus(focus bool) {
 	// who cares
 }
 
-func (aerc *Aerc) Draw(ctx *ui.Context) {
-	if len(aerc.prompts.Children()) > 0 {
-		previous := aerc.focused
-		prompt := aerc.prompts.Pop().(*ExLine)
-		prompt.finish = func() {
-			aerc.statusbar.Pop()
-			aerc.focus(previous)
-		}
-
-		aerc.statusbar.Push(prompt)
-		aerc.focus(prompt)
+// openPrompt gives the keyboard to a prompt that a command asked for. The
+// command itself ran inside the previous prompt, which has to finish first.
+func (aerc *Aerc) openPrompt() {
+	if len(aerc.prompts.Children()) == 0 {
+		return
 	}
+	previous := aerc.focused
+	prompt := aerc.prompts.Pop().(*ExLine)
+	prompt.finish = func() {
+		aerc.statusbar.Pop()
+		aerc.focus(previous)
+	}
+	aerc.statusbar.Push(prompt)
+	aerc.focus(prompt)
+}
+
+// The longest that keys wait for a command that never opens anything.
+var holdLimit = 3 * time.Second
+
+// HoldKeys keeps what is typed until the returned function is called. A
+// command uses it when it opens a tab only after it has read a message: the
+// keys typed meanwhile are meant for that tab, not for the list below it.
+// Both must be called from the UI thread.
+func HoldKeys() (release func()) {
+	aerc.holding++
+	held := true
+	var limit *time.Timer
+	end := func() {
+		if !held {
+			return
+		}
+		held = false
+		limit.Stop()
+		aerc.holding--
+		aerc.replayKeys()
+	}
+	limit = time.AfterFunc(holdLimit, func() {
+		ui.QueueFunc(func() {
+			if held && len(aerc.heldKeys) > 0 {
+				aerc.heldKeys = nil
+				PushError("Nothing opened. What was typed meanwhile is ignored.")
+			}
+			end()
+		})
+	})
+	return end
+}
+
+func (aerc *Aerc) replayKeys() {
+	for aerc.holding == 0 && len(aerc.heldKeys) > 0 {
+		event := aerc.heldKeys[0]
+		aerc.heldKeys = aerc.heldKeys[1:]
+		aerc.Event(event)
+	}
+}
+
+func (aerc *Aerc) Draw(ctx *ui.Context) {
+	aerc.openPrompt()
 	aerc.grid.Draw(ctx)
 	if aerc.dialog != nil {
 		w, h := ctx.Width(), ctx.Height()
@@ -437,6 +487,18 @@ func (aerc *Aerc) Event(event vaxis.Event) bool {
 			return true
 		}
 	}
+
+	if aerc.holding > 0 && aerc.simulating == 0 {
+		switch event.(type) {
+		case vaxis.Key, vaxis.PasteStartEvent, vaxis.PasteEndEvent:
+			aerc.heldKeys = append(aerc.heldKeys, event)
+			return true
+		}
+	}
+
+	// A key that was typed before the prompt could be drawn is an answer to
+	// it. Handling it as a command could archive or delete something.
+	aerc.openPrompt()
 
 	if aerc.dialog != nil {
 		return aerc.dialog.Event(event)

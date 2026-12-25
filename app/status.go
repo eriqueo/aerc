@@ -53,7 +53,7 @@ func (status *StatusLine) Draw(ctx *ui.Context) {
 		data.SetState(&status.acct.state)
 		data.SetAccount(status.acct.acct)
 		data.SetFolder(status.acct.Directories().SelectedDirectory())
-		msg, _ := status.acct.SelectedMessage()
+		msg, _ := status.acct.ShownMessage()
 		data.SetInfo(msg, 0, false)
 		data.SetRUE(status.acct.dirlist.List(), status.acct.dirlist.GetRUECount)
 		if store := status.acct.Store(); store != nil {

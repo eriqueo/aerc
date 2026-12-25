@@ -39,7 +39,13 @@ type MessageStore struct {
 	reported        []models.UID
 	reportedThreads []*types.Thread
 	withheld        map[models.UID]any
-	settled         map[models.UID]any
+	// The same before the user set a filter.
+	unfiltered []models.UID
+	// The user asked for another list, or for the cursor to go to a search
+	// result, and does not see it yet. See Changing.
+	replacing bool
+	searching int
+	settled   map[models.UID]any
 
 	// Visible UIDs
 	scrollOffset int
@@ -217,6 +223,14 @@ func (store *MessageStore) FetchHeaders(uids []models.UID,
 	}
 }
 
+// LoadHeaders gets the headers of messages even if the list changes meanwhile.
+func (store *MessageStore) LoadHeaders(uids []models.UID, cb func(types.WorkerMessage)) {
+	store.worker.PostAction(&types.FetchMessageHeaders{
+		Context: context.Background(),
+		Uids:    uids,
+	}, cb)
+}
+
 func (store *MessageStore) FetchFull(uids []models.UID, cb func(*types.FullMessage)) {
 	// TODO: this could be optimized by pre-allocating toFetch and trimming it
 	// at the end. In practice we expect to get most messages back in one frame.
@@ -289,6 +303,7 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 
 	switch msg := msg.(type) {
 	case *types.OpenDirectory:
+		store.replacing = true
 		store.Sort(store.sortCriteria, nil)
 		update = true
 	case *types.DirectoryContents:
@@ -307,6 +322,7 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 		store.Messages = newMap
 		store.settle()
 		store.reported, store.reportedThreads = msg.Uids, nil
+		store.keepUnfiltered()
 		store.uids = store.present(msg.Uids)
 		if store.builder != nil {
 			store.builder.ForgetDeleted()
@@ -322,9 +338,7 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 		store.directoryContentsLoaded = true
 		store.listReplaced(previous)
 	case *types.DirectoryThreaded:
-		if msg.Partial && len(store.uids) > 0 && store.cursorHint == cursorKeep {
-			// Do not shrink the list that is on screen for a moment, the
-			// cursor could be anywhere in it.
+		if msg.Partial && store.waitsForAll() {
 			return
 		}
 		if store.builder == nil {
@@ -337,6 +351,9 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 		}
 		// include the messages that are hidden in folded threads
 		store.reported, store.reportedThreads = threadUids(msg.Threads), msg.Threads
+		if !msg.Partial {
+			store.keepUnfiltered()
+		}
 		store.showThreads()
 
 		newMap := make(map[models.UID]*models.MessageInfo, len(store.reported))
@@ -836,6 +853,33 @@ func (store *MessageStore) Conversation(uid models.UID) []models.UID {
 	return uids
 }
 
+// waitsForAll tells to ignore an incomplete list: do not shrink the one that is
+// on screen for a moment, the cursor could be anywhere in it.
+func (store *MessageStore) waitsForAll() bool {
+	return len(store.uids) > 0 && store.cursorHint == cursorKeep
+}
+
+func (store *MessageStore) keepUnfiltered() {
+	if store.fetchFilter == nil {
+		store.unfiltered = store.reported
+	}
+}
+
+// Unfiltered returns the folder as it was listed before the current filter
+// was set, and nothing if there is none.
+func (store *MessageStore) Unfiltered() []models.UID {
+	if store.filter == nil {
+		return nil
+	}
+	return store.unfiltered
+}
+
+// Changing tells that the row under the cursor is not the one the user asked
+// for: another folder, filter or search result is on its way.
+func (store *MessageStore) Changing() bool {
+	return store.replacing || store.searching > 0
+}
+
 // Withhold takes messages out of the list while an action on them is pending.
 // The cursor moves to the next message that stays. Release brings them back.
 func (store *MessageStore) Withhold(uids []models.UID) {
@@ -1197,10 +1241,15 @@ func (store *MessageStore) Prev() {
 func (store *MessageStore) Search(terms *types.SearchCriteria,
 	cb func([]models.UID), failed func(),
 ) {
+	store.searching++
 	store.worker.PostAction(&types.SearchDirectory{
 		Context:  store.ctx,
 		Criteria: terms,
 	}, func(msg types.WorkerMessage) {
+		switch msg.(type) {
+		case *types.SearchResults, *types.Error, *types.Cancelled, *types.Unsupported:
+			store.searching = max(store.searching-1, 0)
+		}
 		if _, ok := msg.(*types.Error); ok {
 			failed()
 		}
@@ -1276,6 +1325,7 @@ func (store *MessageStore) ResetList() {
 	store.threadsMutex.Unlock()
 	store.uids = nil
 	store.reported, store.reportedThreads = nil, nil
+	store.unfiltered = nil
 	store.builder = nil
 	store.Messages = make(map[models.UID]*models.MessageInfo)
 	store.directoryContentsLoaded = false
@@ -1366,6 +1416,9 @@ func (store *MessageStore) Sort(criteria []*types.SortCriterion, cb func(types.W
 	store.sortSeq++
 	seq := store.sortSeq
 
+	if store.fetchFilter != store.filter {
+		store.replacing = true
+	}
 	if store.cancelFetch != nil && store.fetchFilter != store.filter {
 		// do not wait for a list that nobody wants to see anymore
 		store.cancelFetch()
@@ -1375,11 +1428,16 @@ func (store *MessageStore) Sort(criteria []*types.SortCriterion, cb func(types.W
 	store.fetchFilter = store.filter
 
 	handle_return := func(msg types.WorkerMessage) {
-		switch msg.(type) {
+		switch msg := msg.(type) {
+		case *types.DirectoryThreaded:
+			if seq == store.sortSeq && !(msg.Partial && store.waitsForAll()) {
+				store.replacing = false
+			}
 		case *types.Done, *types.Error, *types.Cancelled, *types.Unsupported:
 			// a newer request may still be running
 			if seq == store.sortSeq {
 				store.Sorting = false
+				store.replacing = false
 			}
 			store.Select(store.SelectedUid())
 		}

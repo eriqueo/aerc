@@ -74,6 +74,7 @@ func (r Recall) Execute(args []string) error {
 			subject = "Recalled email"
 		}
 		composer.Tab = app.NewTab(composer, subject)
+		composer.SetResumes(msgInfo.Uid)
 		composer.OnClose(func(composer *app.Composer) {
 			uids := []models.UID{msgInfo.Uid}
 
@@ -110,7 +111,9 @@ func (r Recall) Execute(args []string) error {
 				path = lib.FindPlaintext(msg.BodyStructure(), path)
 			}
 
+			release := app.HoldKeys()
 			msg.FetchBodyPart(path, func(reader io.Reader) {
+				defer release()
 				composer, err := app.NewComposer(acct,
 					acct.AccountConfig(), acct.Worker(), editHeaders,
 					"", msgInfo.RFC822Headers, nil, reader)

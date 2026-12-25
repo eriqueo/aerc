@@ -15,6 +15,7 @@ import (
 	"git.sr.ht/~rjarry/aerc/commands/mode"
 	"git.sr.ht/~rjarry/aerc/lib/log"
 	"git.sr.ht/~rjarry/aerc/lib/send"
+	"git.sr.ht/~rjarry/aerc/lib/spool"
 	"git.sr.ht/~rjarry/aerc/worker/types"
 )
 
@@ -154,9 +155,20 @@ func (b Bounce) Execute(args []string) error {
 			defer func() { errCh <- err }()
 
 			var sender io.WriteCloser
+			var command []string
+			var isCommand bool
 
 			log.Debugf("Bouncing email <%s> to %s",
 				msg.Envelope.MessageId, addresses)
+
+			command, isCommand, err = send.SendmailCommand(uri, rcpts)
+			if err != nil {
+				return
+			}
+			if isCommand {
+				err = bounceWith(command, io.MultiReader(reader, fm.Content.Reader))
+				return
+			}
 
 			if sender, err = send.NewSender(acct.Worker(), uri,
 				domain, config.From, rcpts, nil, false); err != nil {
@@ -211,4 +223,17 @@ func (b Bounce) Execute(args []string) error {
 	}()
 
 	return nil
+}
+
+func bounceWith(command []string, reader io.Reader) error {
+	message, err := io.ReadAll(reader)
+	if err != nil {
+		return err
+	}
+	entry, err := spool.CreateTemp()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = entry.Remove() }()
+	return send.Run(entry, command, message)
 }

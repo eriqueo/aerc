@@ -188,7 +188,7 @@ func templateData(
 		cfg = acct.AccountConfig()
 	}
 	if msg == nil && acct != nil {
-		msg, _ = acct.SelectedMessage()
+		msg, _ = acct.ShownMessage()
 	}
 
 	data := state.NewDataSetter()

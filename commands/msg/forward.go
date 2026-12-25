@@ -161,6 +161,7 @@ func (f forward) compose(widget app.ProvidesMessage) error {
 		}
 
 		composer.Tab = app.NewTab(composer, subject)
+		composer.SetForwards(msg.Uid)
 		switch {
 		case f.SkipEditor:
 			composer.Terminal().Close()
@@ -202,7 +203,9 @@ func (f forward) compose(widget app.ProvidesMessage) error {
 			}
 		}
 
+		release := app.HoldKeys()
 		fetchFull(func(r io.Reader) {
+			defer release()
 			tmpFile, err := os.Create(tmpFileName)
 			if err != nil {
 				log.Warnf("failed to create temporary attachment: %v", err)
@@ -262,7 +265,9 @@ func (f forward) compose(widget app.ProvidesMessage) error {
 			return err
 		}
 
+		release := app.HoldKeys()
 		fetchBodyPart(part, func(reader io.Reader) {
+			defer release()
 			buf := new(bytes.Buffer)
 			scanner := bufio.NewScanner(reader)
 			scanner.Buffer(nil, math.MaxInt)

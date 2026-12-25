@@ -139,6 +139,28 @@ func (s Send) Execute(args []string) error {
 	log.Debugf("send config rcpts: %s", rcpts)
 	log.Debugf("send config domain: %s", domain)
 
+	if composer.MaybeSent() {
+		app.PushPrompt(app.NewPrompt(
+			"This mail may already have been sent. Send it again? [y/N] ",
+			func(text string) {
+				if text == "y" || text == "Y" {
+					s.checkAndSend(composer, header, uri, domain, from, rcpts,
+						tab.Name, copyToReplied)
+				}
+			}, func(ctx context.Context, cmd string) ([]opt.Completion, string) {
+				return nil, ""
+			},
+		))
+		return nil
+	}
+	s.checkAndSend(composer, header, uri, domain, from, rcpts, tab.Name, copyToReplied)
+	return nil
+}
+
+func (s Send) checkAndSend(composer *app.Composer, header *mail.Header, uri *url.URL,
+	domain string, from *mail.Address, rcpts []*mail.Address, tabName string,
+	copyToReplied bool,
+) {
 	warnSubject := composer.ShouldWarnSubject()
 	warnAttachment := composer.ShouldWarnAttachment()
 	if warnSubject || warnAttachment {
@@ -157,7 +179,7 @@ func (s Send) Execute(args []string) error {
 			func(text string) {
 				if text == "n" || text == "N" {
 					sendHelper(composer, header, uri, domain,
-						from, rcpts, tab.Name, s.CopyTo,
+						from, rcpts, tabName, s.CopyTo,
 						s.Archive, copyToReplied,
 						s.RequestDSN)
 				}
@@ -173,20 +195,26 @@ func (s Send) Execute(args []string) error {
 
 		app.PushPrompt(prompt)
 	} else {
-		sendHelper(composer, header, uri, domain, from, rcpts, tab.Name,
+		sendHelper(composer, header, uri, domain, from, rcpts, tabName,
 			s.CopyTo, s.Archive, copyToReplied, s.RequestDSN)
 	}
-
-	return nil
 }
 
 func sendHelper(composer *app.Composer, header *mail.Header, uri *url.URL, domain string,
 	from *mail.Address, rcpts []*mail.Address, tabName string, copyTo []string,
 	archive string, copyToReplied bool, requestDSN bool,
 ) {
+	command, isCommand, err := send.SendmailCommand(uri, rcpts)
+	if err != nil {
+		app.PushError(err.Error())
+		return
+	}
 	// we don't want to block the UI thread while we are sending
 	// so we do everything in a goroutine and hide the composer from the user
-	composer.SetSending(true)
+	if !isCommand {
+		// A command records its own progress.
+		composer.SetSending(true)
+	}
 	app.RemoveTab(composer, false)
 	app.PushStatus("Sending...", 10*time.Second)
 
@@ -205,6 +233,14 @@ func sendHelper(composer *app.Composer, header *mail.Header, uri *url.URL, domai
 		folders = append(folders, copyTo...)
 		if copyToReplied && composer.Parent() != nil {
 			folders = append(folders, composer.Parent().Folder)
+		}
+		if isCommand {
+			err := composer.WriteMessage(header, &copyBuf)
+			if err == nil {
+				err = composer.Deliver(copyBuf.Bytes(), folders, command)
+			}
+			failCh <- err
+			return
 		}
 		sender, err := send.NewSender(
 			composer.Worker(), uri, domain,

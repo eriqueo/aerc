@@ -13,15 +13,20 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/emersion/go-message/mail"
 	"github.com/emersion/go-message/textproto"
+	"golang.org/x/sys/unix"
 
 	"git.sr.ht/~rjarry/aerc/commands/mode"
 	"git.sr.ht/~rjarry/aerc/lib"
 	"git.sr.ht/~rjarry/aerc/lib/log"
+	"git.sr.ht/~rjarry/aerc/lib/send"
 	"git.sr.ht/~rjarry/aerc/lib/spool"
 	"git.sr.ht/~rjarry/aerc/lib/ui"
+	"git.sr.ht/~rjarry/aerc/models"
+	"git.sr.ht/~rjarry/aerc/worker/types"
 )
 
 // Everything needed to reopen a draft after aerc was killed lives next to the
@@ -50,6 +55,10 @@ type draftState struct {
 	Sign        bool
 	Encrypt     bool
 	Sending     bool
+
+	// What becomes of these messages when this one is sent or, for a stored
+	// draft that this one continues, also when it is postponed.
+	Answers, Forwards, Resumes models.UID `json:",omitempty"`
 }
 
 type savedDraft struct {
@@ -103,6 +112,7 @@ func (c *Composer) draftState() (*draftState, error) {
 	s := &draftState{
 		Account: c.acct.Name(), Header: raw.String(), EditHeaders: c.editHeaders,
 		Sign: c.sign, Encrypt: c.encrypt, Sending: c.sending,
+		Answers: c.answers, Forwards: c.forwards, Resumes: c.resumes,
 	}
 	for _, a := range c.attachments {
 		pa, ok := a.(*lib.PartAttachment)
@@ -155,6 +165,7 @@ func (c *Composer) saveDraft() {
 	if c.draft == nil || c.email == nil {
 		return
 	}
+	c.checkDraftIsWritable()
 	s, err := c.draftState()
 	if err == nil {
 		var state []byte
@@ -187,6 +198,32 @@ func (c *Composer) saveDraft() {
 	}
 }
 
+const draftCheckInterval = time.Second
+
+// checkDraftIsWritable finds out that the disk is full or read-only. The editor
+// saves while the user types, but nobody would see it fail.
+func (c *Composer) checkDraftIsWritable() {
+	if c.draftFailed {
+		return
+	}
+	if wait := draftCheckInterval - time.Since(c.draftChecked); wait > 0 {
+		if c.draftTimer == nil {
+			c.draftTimer = time.AfterFunc(wait, ui.Invalidate)
+		}
+		return
+	}
+	c.draftChecked, c.draftTimer = time.Now(), nil
+	err := c.draft.Write("check", make([]byte, 4096))
+	if err == nil {
+		err = unix.Access(c.email.Name(), unix.W_OK)
+	}
+	if err != nil {
+		c.draftFailed = true
+		PushNotice(fmt.Sprintf("What you type is no longer saved: %v. "+
+			"Keep a copy elsewhere before you close aerc", err))
+	}
+}
+
 // SetSending records that delivery started, so that a draft recovered after a
 // crash is not mistaken for one that was never sent.
 func (c *Composer) SetSending(sending bool) {
@@ -194,11 +231,99 @@ func (c *Composer) SetSending(sending bool) {
 	c.saveDraft()
 }
 
+// MaybeSent tells that aerc died while this mail was on its way out, and that
+// nobody knows whether it arrived.
+func (c *Composer) MaybeSent() bool {
+	return c.sending
+}
+
+// SetAnswers, SetForwards and SetResumes record what the mail is about for the
+// case that aerc is killed. OnClose callbacks do not survive that.
+func (c *Composer) SetAnswers(uid models.UID)  { c.setOrigin(&c.answers, uid) }
+func (c *Composer) SetForwards(uid models.UID) { c.setOrigin(&c.forwards, uid) }
+func (c *Composer) SetResumes(uid models.UID)  { c.setOrigin(&c.resumes, uid) }
+
+func (c *Composer) setOrigin(field *models.UID, uid models.UID) {
+	*field = uid
+	if c.pristineState == c.savedDraft {
+		c.pristineState = "" // the user has not changed anything yet
+	}
+	c.saveDraft()
+}
+
+// settle does for a recovered mail what OnClose callbacks do otherwise.
+func (s *draftState) settle(worker *types.Worker, sent bool) {
+	if sent && s.Answers != "" {
+		worker.PostAction(&types.AnsweredMessages{
+			Answered: true, Uids: []models.UID{s.Answers},
+		}, nil)
+	}
+	if sent && s.Forwards != "" {
+		worker.PostAction(&types.ForwardedMessages{
+			Forwarded: true, Uids: []models.UID{s.Forwards},
+		}, nil)
+	}
+	if s.Resumes != "" {
+		worker.PostAction(&types.DeleteMessages{
+			Uids: []models.UID{s.Resumes},
+		}, nil)
+	}
+}
+
+const deliveryInfo = "delivery.json"
+
+type delivery struct {
+	Folders []string // that get a copy of the sent mail
+}
+
+// Deliver sends the complete message with a command. The result is recorded next
+// to the draft for the case that aerc is gone by then.
+func (c *Composer) Deliver(message []byte, folders []string, args []string) error {
+	entry := c.draft
+	info, err := json.Marshal(&delivery{folders})
+	if err != nil {
+		return err
+	}
+	if err = entry.Write("input", message); err == nil {
+		err = entry.Write(deliveryInfo, info)
+	}
+	if err != nil {
+		// A full or read-only disk must not stop the mail.
+		log.Warnf("draft %s: %v", entry.Dir, err)
+		if entry, err = spool.CreateTemp(); err != nil {
+			return err
+		}
+		defer func() { _ = entry.Remove() }()
+	}
+	return send.Run(entry, args, message)
+}
+
 // RecoverDrafts reopens, in background tabs on the review screen, every draft
-// that a killed aerc left behind.
+// that a killed aerc left behind. A mail that is still being sent is dealt with
+// when the result is known.
 func RecoverDrafts() {
+	left, busy := spool.Recover(draftKind, func(entry *spool.Entry) {
+		ui.QueueFunc(func() { recoverDrafts([]*spool.Entry{entry}) })
+	})
+	recoverDrafts(left)
+	for _, entry := range busy {
+		if entry.Status() == spool.Unknown {
+			PushStatus("A mail is still being sent. The result follows.", time.Minute)
+		}
+	}
+}
+
+func recoverDrafts(left []*spool.Entry) {
 	var subjects []string
-	for _, entry := range spool.Orphans(draftKind) {
+	for _, entry := range left {
+		if entry.Status() == spool.Succeeded {
+			if err := finishDelivery(entry); err != nil {
+				entry.Release()
+				PushNotice(fmt.Sprintf("A mail was sent, but the draft is damaged: "+
+					"%v. The mail is in %s", err, entry.Path("input")))
+			}
+			continue
+		}
 		c, err := recoverComposer(entry)
 		switch {
 		case errors.Is(err, errPristine):
@@ -212,16 +337,19 @@ func RecoverDrafts() {
 				err, entry.Path(draftBody)))
 			continue
 		}
-		subject, _ := c.header.Text("subject")
-		if subject == "" {
-			subject = "(no subject)"
-		}
+		subject := subjectOf(c.header)
 		c.Tab = NewBackgroundTab(c, "Recovered: "+subject)
-		if c.wasSending {
+		switch {
+		case c.MaybeSent():
 			PushNotice(fmt.Sprintf("aerc stopped while sending %q. "+
-				"Check Sent before you send it again.", subject))
+				"Check Sent before you send it again. It is open in the next tab.",
+				subject))
+		case entry.Status() == spool.Failed:
+			PushNotice(fmt.Sprintf("%q was NOT sent: %s. It is open in the next tab.",
+				subject, entry.Output()))
+		default:
+			subjects = append(subjects, fmt.Sprintf("%q", subject))
 		}
-		subjects = append(subjects, fmt.Sprintf("%q", subject))
 	}
 	switch len(subjects) {
 	case 0:
@@ -233,6 +361,107 @@ func RecoverDrafts() {
 	}
 }
 
+func subjectOf(h *mail.Header) string {
+	if subject, _ := h.Text("subject"); subject != "" {
+		return subject
+	}
+	return "(no subject)"
+}
+
+// finishDelivery does what remained to be done after the mail was sent.
+func finishDelivery(entry *spool.Entry) error {
+	saved, err := readDraft(entry)
+	if err != nil {
+		return err
+	}
+	header, err := saved.header()
+	if err != nil {
+		return err
+	}
+	var info delivery
+	raw, err := entry.Read(deliveryInfo)
+	if err == nil {
+		err = json.Unmarshal(raw, &info)
+	}
+	if err != nil {
+		return err
+	}
+	message, err := entry.Read("input")
+	if err != nil {
+		return err
+	}
+	acct, err := saved.account()
+	if err != nil {
+		return err
+	}
+	subject := subjectOf(header)
+	copies, failed := len(info.Folders), error(nil)
+	done := func() {
+		if failed != nil {
+			entry.Release()
+			PushNotice(fmt.Sprintf("%q was sent, but the copy to %v failed: %v. "+
+				"The next start tries again.", subject, info.Folders, failed))
+			return
+		}
+		saved.settle(acct.Worker(), true)
+		if err := entry.Remove(); err != nil {
+			log.Warnf("draft %s: %v", entry.Dir, err)
+		}
+		PushNotice(fmt.Sprintf("%q was sent after aerc had stopped.", subject))
+	}
+	if copies == 0 {
+		done()
+	}
+	for _, folder := range info.Folders {
+		acct.Worker().PostAction(&types.CreateDirectory{Directory: folder, Quiet: true}, nil)
+		acct.Worker().PostAction(&types.AppendMessage{
+			Destination: folder, Flags: models.SeenFlag, Date: time.Now(),
+			Reader: bytes.NewReader(message), Length: len(message),
+		}, func(msg types.WorkerMessage) {
+			switch msg := msg.(type) {
+			case *types.Done:
+			case *types.Error:
+				failed = msg.Error
+			default:
+				return
+			}
+			if copies--; copies == 0 {
+				done()
+			}
+		})
+	}
+	return nil
+}
+
+func readDraft(entry *spool.Entry) (*savedDraft, error) {
+	raw, err := entry.Read(draftInfo)
+	if err != nil {
+		return nil, err
+	}
+	saved := new(savedDraft)
+	return saved, json.Unmarshal(raw, saved)
+}
+
+func (s *draftState) account() (*AccountView, error) {
+	acct, err := Account(s.Account)
+	if err != nil {
+		if acct = SelectedAccount(); acct == nil {
+			return nil, err
+		}
+	}
+	return acct, nil
+}
+
+func (s *draftState) header() (*mail.Header, error) {
+	th, err := textproto.ReadHeader(bufio.NewReader(strings.NewReader(s.Header)))
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	h := new(mail.Header)
+	h.Header.Header = th
+	return h, nil
+}
+
 var errPristine = errors.New("draft was never edited")
 
 func recoverComposer(entry *spool.Entry) (*Composer, error) {
@@ -240,14 +469,10 @@ func recoverComposer(entry *spool.Entry) (*Composer, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	raw, err := entry.Read(draftInfo)
+	saved, err := readDraft(entry)
 	if os.IsNotExist(err) && len(bytes.TrimSpace(body)) == 0 {
 		return nil, errPristine
 	} else if err != nil {
-		return nil, err
-	}
-	var saved savedDraft
-	if err := json.Unmarshal(raw, &saved); err != nil {
 		return nil, err
 	}
 	state, err := json.Marshal(&saved.draftState)
@@ -258,18 +483,14 @@ func recoverComposer(entry *spool.Entry) (*Composer, error) {
 		return nil, errPristine
 	}
 
-	acct, err := Account(saved.Account)
+	acct, err := saved.account()
 	if err != nil {
-		if acct = SelectedAccount(); acct == nil {
-			return nil, err
-		}
-	}
-	th, err := textproto.ReadHeader(bufio.NewReader(strings.NewReader(saved.Header)))
-	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
-	h := new(mail.Header)
-	h.Header.Header = th
+	h, err := saved.header()
+	if err != nil {
+		return nil, err
+	}
 
 	email, err := os.OpenFile(entry.Path(draftBody), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
@@ -286,8 +507,18 @@ func recoverComposer(entry *spool.Entry) (*Composer, error) {
 		draft:         entry,
 		pristineState: saved.PristineState,
 		pristineBody:  saved.PristineBody,
-		wasSending:    saved.Sending,
+		// Known to have failed is better than unknown.
+		sending: entry.Status() == spool.Unknown ||
+			(saved.Sending && entry.Status() == spool.NotStarted),
+		answers:  saved.Answers,
+		forwards: saved.Forwards,
+		resumes:  saved.Resumes,
 	}
+	c.OnClose(func(c *Composer) {
+		if c.Sent() || c.Postponed() {
+			saved.settle(c.worker, c.Sent())
+		}
+	})
 	for _, p := range saved.TextParts {
 		part, err := c.loadPart(p)
 		if err != nil {

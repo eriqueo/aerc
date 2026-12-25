@@ -42,9 +42,9 @@ func (v ViewMessage) Execute(args []string) error {
 		return nil
 	}
 	store := acct.Messages().Store()
-	msg := acct.Messages().Selected()
-	if msg == nil {
-		return nil
+	msg, err := acct.SelectedMessage()
+	if err != nil {
+		return err
 	}
 	_, deleted := store.Deleted[msg.Uid]
 	if deleted {

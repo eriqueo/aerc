@@ -57,6 +57,9 @@ func (m Mark) Execute(args []string) error {
 	if err != nil {
 		return err
 	}
+	if _, err := h.msgProvider.MarkedMessages(); err != nil {
+		return err // these are not the rows on screen
+	}
 	marker := store.Marker()
 
 	if m.Thread && m.All {

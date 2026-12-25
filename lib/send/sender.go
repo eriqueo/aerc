@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 
 	"github.com/emersion/go-message/mail"
@@ -32,8 +33,6 @@ func NewSender(
 		w, err = newSmtpSender(protocol, auth, uri, domain, from, rcpts, requestDSN)
 	case "jmap":
 		w, err = newJmapSender(worker, from, rcpts, copyTo)
-	case "":
-		w, err = newSendmailSender(uri, rcpts)
 	default:
 		err = fmt.Errorf("unsupported protocol %s", protocol)
 	}
@@ -56,9 +55,10 @@ func (w *crlfWriter) Close() error {
 	defer w.w.Close() // ensure closed even on error
 
 	scan := bufio.NewScanner(&w.buf)
+	scan.Buffer(nil, math.MaxInt)
 	for scan.Scan() {
 		if _, err := w.w.Write(append(scan.Bytes(), '\r', '\n')); err != nil {
-			return nil
+			return err
 		}
 	}
 	if scan.Err() != nil {

@@ -151,6 +151,7 @@ func (i invite) Execute(args []string) error {
 		}
 
 		composer.Tab = app.NewTab(composer, subject)
+		composer.SetAnswers(msg.Uid)
 
 		composer.OnClose(func(c *app.Composer) {
 			switch {
@@ -168,7 +169,9 @@ func (i invite) Execute(args []string) error {
 		return nil
 	}
 
+	release := app.HoldKeys()
 	store.FetchBodyPart(msg.Uid, part, func(reader io.Reader) {
+		defer release()
 		if cr, err := handleInvite(reader); err != nil {
 			app.PushError(err.Error())
 			return

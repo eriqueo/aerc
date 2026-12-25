@@ -28,6 +28,7 @@ type Terminal struct {
 	focus   bool
 	vterm   *term.Model
 	running bool
+	early   []vaxis.Event // typed before the program was started
 	tab     *ui.Tab
 	// The window title set by the application running in the terminal.
 	title string
@@ -105,6 +106,10 @@ func (term *Terminal) Draw(ctx *ui.Context) {
 		if term.OnStart != nil {
 			term.OnStart()
 		}
+		for _, event := range term.early {
+			term.vterm.Update(event)
+		}
+		term.early = nil
 	}
 	term.vterm.Draw(ctx.Window())
 }
@@ -190,6 +195,11 @@ func (term *Terminal) Event(event vaxis.Event) bool {
 	}
 	if term.isClosed() {
 		return false
+	}
+	if !term.running {
+		// It starts with the first draw.
+		term.early = append(term.early, event)
+		return true
 	}
 	term.vterm.Update(event)
 	return true

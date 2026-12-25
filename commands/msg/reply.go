@@ -195,6 +195,7 @@ func (r reply) compose(args []string, widget app.ProvidesMessage, archiveStrateg
 		}
 
 		composer.Tab = app.NewTab(composer, subject)
+		composer.SetAnswers(msg.Uid)
 
 		composer.OnClose(func(c *app.Composer) {
 			switch {
@@ -249,7 +250,9 @@ func (r reply) compose(args []string, widget app.ProvidesMessage, archiveStrateg
 			return err
 		}
 
+		release := app.HoldKeys()
 		fetchBodyPart(part, func(reader io.Reader) {
+			defer release()
 			data, err := io.ReadAll(reader)
 			if err != nil {
 				log.Warnf("failed to read bodypart: %v", err)

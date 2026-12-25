@@ -84,8 +84,12 @@ type Composer struct {
 	pristineBody  string
 	partFiles     map[*lib.Part]string
 	draftFailed   bool
+	draftChecked  time.Time
+	draftTimer    *time.Timer
 	sending       bool
-	wasSending    bool
+	answers       models.UID
+	forwards      models.UID
+	resumes       models.UID
 }
 
 func NewComposer(

@@ -50,7 +50,9 @@ func (c composeThread) Execute([]string) error {
 	if acct == nil || acct.Worker() == nil {
 		return errors.New("compose-thread requires a notmuch account")
 	}
+	release := app.HoldKeys()
 	acct.Worker().PostAction(&types.ResolveThreadMessage{ThreadID: c.Thread}, func(response types.WorkerMessage) {
+		defer release()
 		if result, ok := response.(*types.ResolvedThreadMessage); ok {
 			source := acct.MessageInQuery("thread:"+c.Thread, result.Info)
 			var err error

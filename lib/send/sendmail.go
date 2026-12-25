@@ -3,62 +3,44 @@ package send
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"net/url"
-	"os/exec"
-	"strings"
 
 	"git.sr.ht/~rjarry/go-opt/v2"
 	"github.com/emersion/go-message/mail"
-	"github.com/pkg/errors"
+
+	"git.sr.ht/~rjarry/aerc/lib/spool"
 )
 
-type sendmailSender struct {
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
-	// what the command says when it fails
-	stderr bytes.Buffer
-}
-
-func (s *sendmailSender) Write(p []byte) (int, error) {
-	return s.stdin.Write(p)
-}
-
-func (s *sendmailSender) Close() error {
-	se := s.stdin.Close()
-	ce := s.cmd.Wait()
-	if ce != nil {
-		// The exit status alone does not tell what to do about it.
-		if why := strings.TrimSpace(s.stderr.String()); why != "" {
-			return fmt.Errorf("%s (%w)", why, ce)
-		}
-		return ce
+// SendmailCommand returns the command that sends a message to rcpts. ok is
+// false if the account uses a network protocol instead of a command.
+func SendmailCommand(uri *url.URL, rcpts []*mail.Address) (args []string, ok bool, err error) {
+	protocol, _, err := parseScheme(uri)
+	if err != nil || protocol != "" {
+		return nil, false, err
 	}
-	return se
-}
-
-func newSendmailSender(uri *url.URL, rcpts []*mail.Address) (io.WriteCloser, error) {
-	args := opt.SplitArgs(uri.Path)
+	args = opt.SplitArgs(uri.Path)
 	if len(args) == 0 {
-		return nil, fmt.Errorf("no command specified")
+		return nil, false, fmt.Errorf("no command specified")
 	}
-	bin := args[0]
-	rs := make([]string, len(rcpts))
-	for i := range rcpts {
-		rs[i] = rcpts[i].Address
+	for _, rcpt := range rcpts {
+		args = append(args, rcpt.Address)
 	}
-	args = append(args[1:], rs...)
-	cmd := exec.Command(bin, args...)
-	s := &sendmailSender{cmd: cmd}
-	cmd.Stderr = &s.stderr
-	var err error
-	s.stdin, err = s.cmd.StdinPipe()
-	if err != nil {
-		return nil, errors.Wrap(err, "cmd.StdinPipe")
+	return args, true, nil
+}
+
+// Run gives the complete message to a command that sends it. The command does
+// not depend on aerc: it reads a file, and entry records the result.
+func Run(entry *spool.Entry, args []string, message []byte) error {
+	// Mail wants CRLF at the end of every line.
+	message = bytes.ReplaceAll(message, []byte("\r\n"), []byte("\n"))
+	message = bytes.ReplaceAll(message, []byte("\n"), []byte("\r\n"))
+	if err := entry.Write("input", message); err != nil {
+		return err
 	}
-	err = s.cmd.Start()
-	if err != nil {
-		return nil, errors.Wrap(err, "cmd.Start")
+	output, err := entry.Run(nil, args...)
+	if err != nil && output != "" {
+		// The exit status alone does not tell what to do about it.
+		return fmt.Errorf("%s (%w)", output, err)
 	}
-	return s, nil
+	return err
 }

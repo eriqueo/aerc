@@ -5,11 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/emersion/go-message/textproto"
@@ -67,6 +64,10 @@ type action struct {
 	reverts *action
 	entry   *spool.Entry
 	started bool
+
+	chosen   []*models.MessageInfo // one per conversation
+	fetching int                   // headers that are still on their way
+	err      error                 // why it cannot run
 }
 
 // actionInfo describes a pending action to the next aerc, should this one die.
@@ -93,11 +94,13 @@ func (a Act) Execute(args []string) error {
 	if err != nil {
 		return err
 	}
-	uids, err := h.markedOrSelectedUids()
-	if err != nil {
-		return err
+	act := &action{
+		label: a.Label, command: a.Command, undo: a.Undo, keep: a.Keep,
+		store: store, acct: acct,
 	}
-	var infos []*models.MessageInfo
+	if act.label == "" {
+		act.label, _, _ = strings.Cut(a.Command, " ")
+	}
 	mv, inViewer := h.msgProvider.(*app.MessageViewer)
 	if inViewer {
 		// A sync may have sorted the open message into another folder.
@@ -105,22 +108,17 @@ func (a Act) Execute(args []string) error {
 		if err != nil {
 			return err
 		}
-		infos = append(infos, info)
-	} else if infos, err = commands.MsgInfoFromUids(store, uids, h.statusInfo); err != nil {
-		return err
-	}
-	if a.Label == "" {
-		a.Label, _, _ = strings.Cut(a.Command, " ")
-	}
-	act := &action{
-		label: a.Label, command: a.Command, undo: a.Undo, keep: a.Keep,
-		store: store, acct: acct,
-	}
-	if err := act.collect(infos); err != nil {
-		return err
+		act.collect([]models.UID{info.Uid}, info)
+	} else {
+		uids, err := h.markedOrSelectedUids()
+		if err != nil {
+			return err
+		}
+		act.collect(uids, nil)
 	}
 	if err := queue.add(act); err != nil {
-		return err
+		app.PushNotice(err.Error()) // must not be missed: nothing happened
+		return nil
 	}
 	store.Marker().ClearVisualMark()
 	if !act.keep {
@@ -132,33 +130,78 @@ func (a Act) Execute(args []string) error {
 	return nil
 }
 
-// collect gathers one message per conversation. The headers identify it, so no
-// body has to be read and any number of conversations fits.
-func (a *action) collect(infos []*models.MessageInfo) error {
+// collect picks one message per conversation. Its headers identify the
+// conversation, so no body has to be read and any number of them fits. The
+// headers of a folded conversation may not have been loaded yet.
+func (a *action) collect(uids []models.UID, open *models.MessageInfo) {
 	seen := make(map[models.UID]bool)
-	var chosen []*models.MessageInfo
-	for _, info := range infos {
-		if seen[info.Uid] {
+	for _, uid := range uids {
+		if seen[uid] {
 			continue
 		}
-		if info.Error != nil {
-			return info.Error
+		conversation := a.store.Conversation(uid)
+		pick := open
+		for _, m := range append([]models.UID{uid}, conversation...) {
+			if info := a.store.Messages[m]; pick == nil && usable(info) {
+				pick = info
+			}
 		}
-		if info.RFC822Headers == nil || info.Envelope == nil {
-			return errors.New("Message headers are still loading")
+		if pick == nil {
+			pick = &models.MessageInfo{Uid: uid}
+			a.fetching++
 		}
-		for _, uid := range a.store.Conversation(info.Uid) {
-			seen[uid] = true
-			a.uids = append(a.uids, uid)
+		for _, m := range conversation {
+			seen[m] = true
+			a.uids = append(a.uids, m)
 		}
-		chosen = append(chosen, info)
+		a.chosen = append(a.chosen, pick)
 	}
-	if len(chosen) == 0 {
-		return errors.New("No message selected")
+}
+
+func usable(info *models.MessageInfo) bool {
+	return info != nil && info.Error == nil &&
+		info.RFC822Headers != nil && info.Envelope != nil
+}
+
+// fetch loads what collect did not find, whatever happens to the list. Until
+// then the action keeps its place in the queue.
+func (a *action) fetch(done func()) {
+	index := make(map[models.UID]int)
+	var missing []models.UID
+	for i, info := range a.chosen {
+		if !usable(info) {
+			index[info.Uid] = i
+			missing = append(missing, info.Uid)
+		}
 	}
+	a.store.LoadHeaders(missing, func(msg types.WorkerMessage) {
+		switch msg := msg.(type) {
+		case *types.MessageInfo:
+			if i, ok := index[msg.Info.Uid]; ok {
+				a.chosen[i] = msg.Info
+			}
+			return
+		case *types.Error:
+			a.err = msg.Error
+		}
+		if a.fetching > 0 {
+			a.fetching = 0
+			if a.err == nil {
+				a.err = a.write()
+			}
+			done()
+		}
+	})
+}
+
+// write stores what the command reads.
+func (a *action) write() error {
 	var buf bytes.Buffer
-	for _, info := range chosen {
-		if len(chosen) > 1 {
+	for _, info := range a.chosen {
+		if !usable(info) {
+			return errors.New("this mail is no longer in the mailbox")
+		}
+		if len(a.chosen) > 1 {
 			buf.WriteString("From aerc Thu Jan  1 00:00:00 1970\n")
 		}
 		err := textproto.WriteHeader(&buf, info.RFC822Headers.Header.Header)
@@ -167,16 +210,46 @@ func (a *action) collect(infos []*models.MessageInfo) error {
 		}
 	}
 	a.input = buf.Bytes()
-	if len(chosen) == 1 {
-		size := "1 message"
-		if len(a.uids) > 1 {
-			size = fmt.Sprintf("%d messages", len(a.uids))
-		}
-		a.what = fmt.Sprintf("conversation, %s: %s", size, chosen[0].Envelope.Subject)
-	} else {
-		a.what = fmt.Sprintf("%d conversations, %d messages", len(chosen), len(a.uids))
+	a.what = a.describe()
+	return a.save()
+}
+
+func (a *action) describe() string {
+	if len(a.chosen) > 1 {
+		return fmt.Sprintf("%d conversations, %d messages", len(a.chosen), len(a.uids))
 	}
-	return nil
+	what := "conversation, 1 message"
+	if len(a.uids) > 1 {
+		what = fmt.Sprintf("conversation, %d messages", len(a.uids))
+	}
+	if usable(a.chosen[0]) {
+		what += ": " + a.chosen[0].Envelope.Subject
+	}
+	return what
+}
+
+// save makes the entry complete: what to say about it, the messages for the
+// command, and which messages the user had in front of him.
+func (a *action) save() error {
+	info, err := json.Marshal(actionInfo{a.label, a.what})
+	if err != nil {
+		return err
+	}
+	if err = a.entry.Write("info.json", info); err != nil {
+		return err
+	}
+	known := a.uids
+	if a.reverts == nil {
+		known = append(slices.Clone(known), a.store.Unfiltered()...)
+	}
+	var seen strings.Builder
+	for _, uid := range known {
+		seen.WriteString(string(uid) + "\n")
+	}
+	if err = a.entry.Write("seen", []byte(seen.String())); err != nil {
+		return err
+	}
+	return a.entry.Write("input", a.input)
 }
 
 func (q *actionQueue) add(a *action) error {
@@ -184,18 +257,20 @@ func (q *actionQueue) add(a *action) error {
 	if err != nil {
 		return fmt.Errorf("%s not started: %w", a.label, err)
 	}
-	info, err := json.Marshal(actionInfo{a.label, a.what})
-	if err == nil {
-		err = entry.Write("info.json", info)
-	}
-	if err == nil {
-		err = entry.Write("input", a.input)
+	a.entry = entry
+	switch {
+	case a.fetching > 0:
+		a.what = a.describe()
+		err = a.save()
+	case a.input == nil:
+		err = a.write()
+	default:
+		err = a.save()
 	}
 	if err != nil {
 		_ = entry.Remove()
 		return fmt.Errorf("%s not started: %w", a.label, err)
 	}
-	a.entry = entry
 	if a.id == "" {
 		a.id = entry.ID()
 	}
@@ -207,12 +282,15 @@ func (q *actionQueue) add(a *action) error {
 	// waits for its turn would not.
 	mode.NoQuit()
 	app.PushStatus(fmt.Sprintf("%s: %s", a.label, a.what), 10*time.Second)
+	if a.fetching > 0 {
+		a.fetch(q.next)
+	}
 	q.next()
 	return nil
 }
 
 func (q *actionQueue) next() {
-	if len(q.pending) == 0 || q.pending[0].started {
+	if len(q.pending) == 0 || q.pending[0].started || q.pending[0].fetching > 0 {
 		return
 	}
 	a := q.pending[0]
@@ -220,7 +298,15 @@ func (q *actionQueue) next() {
 	mode.NoQuitDone()
 	go func() {
 		defer log.PanicHandler()
-		output, err := a.run()
+		output, err := "", a.err
+		if err == nil {
+			// AERC_ACTION_DIR holds "seen", the IDs of the messages that were
+			// in the list. A command that leaves something undone says so in
+			// a file "notice".
+			output, err = a.entry.Run([]string{
+				"AERC_ACTION=" + a.id, "AERC_ACTION_DIR=" + a.entry.Dir,
+			}, "sh", "-c", a.command)
+		}
 		ui.QueueFunc(func() {
 			q.pending = q.pending[1:]
 			q.finish(a, output, err)
@@ -229,39 +315,12 @@ func (q *actionQueue) next() {
 	}()
 }
 
-// The exit status is written by the shell so that the next aerc knows how the
-// action ended, even if this one is gone by then.
-const actionScript = `sh -c "$1"; rc=$?; echo $rc >"$AERC_ACTION_DIR/exit"; exit $rc`
-
-func (a *action) run() (string, error) {
-	stdin, err := os.Open(a.entry.Path("input"))
-	if err != nil {
-		return "", err
-	}
-	defer stdin.Close()
-	output, err := os.Create(a.entry.Path("output"))
-	if err != nil {
-		return "", err
-	}
-	defer output.Close()
-	cmd := exec.Command("sh", "-c", actionScript, "aerc-act", a.command)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, output, output
-	cmd.Env = append(os.Environ(),
-		"AERC_ACTION="+a.id, "AERC_ACTION_DIR="+a.entry.Dir)
-	// Closing the terminal must not stop it halfway.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.ExtraFiles = []*os.File{a.entry.Lock()}
-	err = cmd.Run()
-	text, _ := a.entry.Read("output")
-	return lastLine(text), err
-}
-
-func lastLine(output []byte) string {
-	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
-	return strings.TrimSpace(lines[len(lines)-1])
+func lastLine(output string) string {
+	return strings.TrimSpace(output[strings.LastIndex(output, "\n")+1:])
 }
 
 func (q *actionQueue) finish(a *action, output string, err error) {
+	notice, _ := a.entry.Read("notice")
 	if e := a.entry.Remove(); e != nil {
 		log.Warnf("action %s: %v", a.id, e)
 	}
@@ -273,16 +332,23 @@ func (q *actionQueue) finish(a *action, output string, err error) {
 			}
 		}
 		app.PushSuccess(status)
+		if len(notice) > 0 {
+			app.PushNotice(fmt.Sprintf("%s: %s", a.label, notice))
+		}
 		a.refresh()
 		return
 	}
 
-	if output == "" {
+	if output = lastLine(output); output == "" {
 		output = err.Error()
 	}
 	app.PushNotice(fmt.Sprintf("%s was NOT saved: %s (%s)", a.label, output, a.what))
 	if !a.keep {
 		a.store.Release(a.uids)
+	}
+	if a.acct.Store() == a.store {
+		// The reason may be mail that is not in the list yet.
+		a.store.Sort(a.store.GetCurrentSortCriteria(), nil)
 	}
 	q.undoable = slices.DeleteFunc(q.undoable, func(o *action) bool { return o == a })
 	// An undo of something that never happened has nothing to do.
@@ -369,32 +435,47 @@ func (q *actionQueue) revert() error {
 	})
 	if err == nil {
 		q.undoable = q.undoable[:len(q.undoable)-1]
+	} else {
+		app.PushNotice(err.Error())
 	}
-	return err
+	return nil
 }
 
-// ReportLostActions tells about actions that a previous aerc left unfinished.
+// ReportLostActions tells about actions that a previous aerc left unfinished:
+// now, or when one that is still running ends.
 func ReportLostActions() {
-	for _, entry := range spool.Orphans(actionKind) {
-		var info actionInfo
-		raw, err := entry.Read("info.json")
-		if err == nil {
-			err = json.Unmarshal(raw, &info)
-		}
-		exit, _ := entry.Read("exit")
-		output, _ := entry.Read("output")
-		switch status := strings.TrimSpace(string(exit)); {
-		case status == "0" || err != nil:
-			// saved after aerc was gone, or never queued
-		case status == "":
-			app.PushNotice(fmt.Sprintf("%s was NOT saved: aerc stopped first. "+
-				"Do it again (%s)", info.Label, info.What))
-		default:
-			app.PushNotice(fmt.Sprintf("%s was NOT saved: %s (%s)",
-				info.Label, lastLine(output), info.What))
-		}
-		if err := entry.Remove(); err != nil {
-			log.Warnf("action %s: %v", entry.Dir, err)
-		}
+	lost, _ := spool.Recover(actionKind, func(entry *spool.Entry) {
+		ui.QueueFunc(func() { reportLost(entry) })
+	})
+	for _, entry := range lost {
+		reportLost(entry)
+	}
+}
+
+func reportLost(entry *spool.Entry) {
+	var info actionInfo
+	raw, err := entry.Read("info.json")
+	if err == nil {
+		err = json.Unmarshal(raw, &info)
+	}
+	notice, _ := entry.Read("notice")
+	switch status := entry.Status(); {
+	case err != nil:
+		// never queued
+	case status == spool.Succeeded && len(notice) > 0:
+		app.PushNotice(fmt.Sprintf("%s: %s", info.Label, notice))
+	case status == spool.Succeeded:
+	case status == spool.Failed:
+		app.PushNotice(fmt.Sprintf("%s was NOT saved: %s (%s)",
+			info.Label, lastLine(entry.Output()), info.What))
+	case status == spool.Unknown:
+		app.PushNotice(fmt.Sprintf("%s was interrupted. Check whether it was saved (%s)",
+			info.Label, info.What))
+	default:
+		app.PushNotice(fmt.Sprintf("%s was NOT saved: aerc stopped first. "+
+			"Do it again (%s)", info.Label, info.What))
+	}
+	if err := entry.Remove(); err != nil {
+		log.Warnf("action %s: %v", entry.Dir, err)
 	}
 }

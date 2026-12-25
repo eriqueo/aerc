@@ -8,7 +8,9 @@
 package spool
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -16,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"git.sr.ht/~rjarry/aerc/lib/log"
 	"git.sr.ht/~rjarry/aerc/lib/xdg"
 )
 
@@ -68,12 +71,25 @@ func create(parent string) (*Entry, error) {
 }
 
 func claim(dir string) (*Entry, error) {
+	return lock(dir, syscall.LOCK_NB)
+}
+
+func lock(dir string, how int) (*Entry, error) {
 	f, err := os.OpenFile(filepath.Join(dir, lockName),
 		os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|how)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
+	if err == nil {
+		// Whoever held it may have finished and deleted the entry.
+		_, err = os.Stat(f.Name())
+	}
 	if err != nil {
 		f.Close()
 		return nil, err
@@ -84,24 +100,49 @@ func claim(dir string) (*Entry, error) {
 // Orphans returns the entries whose owner is gone, oldest first. They now
 // belong to the caller, so two aerc instances never recover the same one.
 func Orphans(kind string) []*Entry {
+	found, _ := scan(kind)
+	return found
+}
+
+// Recover returns what Orphans does. An entry that still has an owner, such as
+// a command that outlived its aerc, is handed to later if the owner goes away
+// without finishing it. later runs in its own goroutine. The entries in busy
+// are only good for reading.
+func Recover(kind string, later func(*Entry)) (found, busy []*Entry) {
+	found, owned := scan(kind)
+	for _, dir := range owned {
+		busy = append(busy, &Entry{Dir: dir})
+		go func() {
+			defer log.PanicHandler()
+			if e, err := lock(dir, 0); err == nil {
+				later(e)
+			}
+		}()
+	}
+	return found, busy
+}
+
+func scan(kind string) (found []*Entry, owned []string) {
 	names, err := os.ReadDir(root(kind))
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	sort.Slice(names, func(i, j int) bool {
 		return names[i].Name() < names[j].Name()
 	})
-	var found []*Entry
 	for _, n := range names {
 		if !n.IsDir() || strings.HasPrefix(n.Name(), ".") {
 			continue
 		}
-		e, err := claim(filepath.Join(root(kind), n.Name()))
+		dir := filepath.Join(root(kind), n.Name())
+		e, err := claim(dir)
 		if err == nil {
 			found = append(found, e)
+		} else if errors.Is(err, syscall.EWOULDBLOCK) {
+			owned = append(owned, dir)
 		}
 	}
-	return found
+	return found, owned
 }
 
 // ID names the entry.
@@ -132,6 +173,71 @@ func (e *Entry) Write(name string, data []byte) error {
 
 func (e *Entry) Read(name string) ([]byte, error) {
 	return os.ReadFile(e.Path(name))
+}
+
+// Status tells how the command given to Run went.
+type Status int
+
+const (
+	NotStarted Status = iota
+	Unknown           // started, but nobody saw the end
+	Succeeded
+	Failed
+)
+
+// The shell records start and end, so that the next aerc knows how it went even
+// if this one is gone by then.
+const runScript = `dir=$1; shift; : >"$dir/started" || exit
+"$@"; rc=$?
+echo $rc >"$dir/.exit.tmp" && mv "$dir/.exit.tmp" "$dir/exit"; exit $rc`
+
+// Run executes a command that must finish even if aerc does not. It reads the
+// file "input" of the entry, which has to be complete by now, and keeps the
+// entry owned until it ends.
+func (e *Entry) Run(env []string, args ...string) (output string, err error) {
+	// Forget an earlier attempt. "started" first: without it nothing counts.
+	for _, name := range []string{"started", "exit"} {
+		if err := os.Remove(e.Path(name)); err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+	in, err := os.Open(e.Path("input"))
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	out, err := os.Create(e.Path("output"))
+	if err != nil {
+		return "", err
+	}
+	defer out.Close()
+	cmd := exec.Command("sh", append([]string{"-c", runScript, "aerc", e.Dir}, args...)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, out
+	cmd.Env = append(os.Environ(), env...)
+	// Closing the terminal must not stop it halfway.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.ExtraFiles = []*os.File{e.lock}
+	err = cmd.Run()
+	return e.Output(), err
+}
+
+// Output returns what the command printed.
+func (e *Entry) Output() string {
+	text, _ := e.Read("output")
+	return strings.TrimSpace(string(text))
+}
+
+func (e *Entry) Status() Status {
+	exit, err := e.Read("exit")
+	switch _, started := os.Stat(e.Path("started")); {
+	case started != nil:
+		return NotStarted
+	case err != nil:
+		return Unknown
+	case strings.TrimSpace(string(exit)) == "0":
+		return Succeeded
+	}
+	return Failed
 }
 
 // Remove deletes the entry: its work is done.

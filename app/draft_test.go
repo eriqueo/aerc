@@ -6,12 +6,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-message/mail"
 
 	"git.sr.ht/~rjarry/aerc/config"
 	"git.sr.ht/~rjarry/aerc/lib"
 	"git.sr.ht/~rjarry/aerc/lib/spool"
+	"git.sr.ht/~rjarry/aerc/lib/ui"
 	"git.sr.ht/~rjarry/aerc/models"
 	"git.sr.ht/~rjarry/aerc/worker/types"
 )
@@ -120,7 +122,7 @@ func TestDraftKilledWhileSendingSaysSo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.wasSending {
+	if !r.MaybeSent() {
 		t.Fatal("a draft that may have been sent looks like one that was not")
 	}
 }
@@ -156,5 +158,141 @@ func TestUnwritableStateDirectoryDoesNotStopAMail(t *testing.T) {
 	}
 	if !pendingNotices.dismiss() {
 		t.Fatal("nobody was told that the draft is not protected")
+	}
+}
+
+var msg = []byte("Subject: x\n\nbody\n")
+
+// restart does what the next aerc does after this one was killed, and returns
+// the actions that its worker got.
+func (c *Composer) restart(t *testing.T) (open *Composer, notice string, actions []types.WorkerMessage) {
+	t.Helper()
+	old, notices := aerc, len(Notices())
+	aerc = Aerc{
+		accounts:   old.accounts,
+		tabs:       ui.NewTabs(func(ui.Drawable) *config.UIConfig { return config.Ui }),
+		statusline: &StatusLine{},
+	}
+	t.Cleanup(func() { aerc = old })
+	c.draft.Release()
+	RecoverDrafts()
+	actions = c.acct.answerAll()
+	if tab := aerc.tabs.Selected(); tab != nil {
+		open, _ = tab.Content.(*Composer)
+	}
+	return open, strings.Join(Notices()[notices:], "\n"), actions
+}
+
+// answerAll plays a backend where everything works.
+func (acct *AccountView) answerAll() (actions []types.WorkerMessage) {
+	for {
+		select {
+		case a := <-acct.worker.Actions():
+			actions = append(actions, a)
+			acct.worker.ProcessMessage(&types.Done{Message: types.RespondTo(a)})
+		case <-time.After(100 * time.Millisecond):
+			return actions
+		}
+	}
+}
+
+func typed(t *testing.T) *Composer {
+	c := openDraft(t)
+	c.acct.worker.Backend = selectionBackend{}
+	c.SetAnswers("parent")
+	c.SetResumes("stored")
+	c.editors["subject"].input.Set("Offer")
+	c.saveDraft()
+	return c
+}
+
+func TestMailThatWasSentBeforeTheRestartIsFinished(t *testing.T) {
+	c := typed(t)
+	if err := c.Deliver(msg, []string{"Sent"}, []string{"true"}); err != nil {
+		t.Fatal(err)
+	}
+	open, notice, actions := c.restart(t)
+	if open != nil || !strings.Contains(notice, "was sent") {
+		t.Fatalf("draft open: %v, notice %q", open != nil, notice)
+	}
+	var did []string
+	for _, a := range actions {
+		switch a := a.(type) {
+		case *types.AppendMessage:
+			did = append(did, "copy to "+a.Destination)
+		case *types.AnsweredMessages:
+			did = append(did, "answered "+string(a.Uids[0]))
+		case *types.DeleteMessages:
+			did = append(did, "delete "+string(a.Uids[0]))
+		}
+	}
+	if got := strings.Join(did, ", "); got != "copy to Sent, answered parent, delete stored" {
+		t.Fatalf("did %q", got)
+	}
+	if left := spool.Orphans(draftKind); len(left) != 0 {
+		t.Fatal("the draft comes back at the next start")
+	}
+}
+
+func TestMailThatFailedBeforeTheRestartIsOpen(t *testing.T) {
+	c := typed(t)
+	if err := c.Deliver(msg, nil, []string{"sh", "-c", "echo 550 no; exit 1"}); err == nil {
+		t.Fatal("no error")
+	}
+	open, notice, _ := c.restart(t)
+	if open == nil || !strings.Contains(notice, "NOT sent: 550 no") {
+		t.Fatalf("draft open: %v, notice %q", open != nil, notice)
+	}
+	if open.MaybeSent() {
+		t.Fatal("a mail that certainly failed asks for confirmation")
+	}
+}
+
+func TestMailWithUnknownResultSaysSo(t *testing.T) {
+	c := typed(t)
+	if err := c.Deliver(msg, nil, []string{"sh", "-c", "kill -9 $PPID"}); err == nil {
+		t.Fatal("no error")
+	}
+	open, notice, _ := c.restart(t)
+	if open == nil || !strings.Contains(notice, "Check Sent") || !open.MaybeSent() {
+		t.Fatalf("draft open: %v, notice %q", open != nil, notice)
+	}
+}
+
+// The stored copy of a recalled draft would be sent a second time later.
+func TestRecoveredDraftReplacesTheStoredOne(t *testing.T) {
+	open, _, _ := typed(t).restart(t)
+	if open == nil {
+		t.Fatal("not recovered")
+	}
+	open.SetSent("")
+	open.Close()
+	var deleted, answered bool
+	for _, a := range open.acct.answerAll() {
+		switch a := a.(type) {
+		case *types.DeleteMessages:
+			deleted = a.Uids[0] == "stored"
+		case *types.AnsweredMessages:
+			answered = a.Uids[0] == "parent"
+		}
+	}
+	if !deleted || !answered {
+		t.Fatalf("stored draft deleted: %v, parent answered: %v", deleted, answered)
+	}
+}
+
+func TestDiskThatFillsUpWhileTypingIsNoticedOnce(t *testing.T) {
+	c := openDraft(t)
+	if err := os.Chmod(c.draft.Dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(c.draft.Dir, 0o700) })
+	old := len(Notices())
+	for range 3 {
+		c.draftChecked = time.Time{}
+		c.saveDraft() // what a draw does, nothing but the text changed
+	}
+	if got := len(Notices()) - old; got != 1 {
+		t.Fatalf("%d notices, want 1", got)
 	}
 }

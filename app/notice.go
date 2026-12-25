@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -62,6 +63,13 @@ func PushNotice(text string) {
 	log.Errorf("%s", text)
 	pendingNotices.push(strings.Join(strings.Fields(text), " "))
 	ui.Invalidate()
+}
+
+// Notices returns the texts that nobody dismissed yet, oldest first.
+func Notices() []string {
+	pendingNotices.Lock()
+	defer pendingNotices.Unlock()
+	return slices.Clone(pendingNotices.items)
 }
 
 // KeyFor returns the key bound to a command in the visible tab, or "".

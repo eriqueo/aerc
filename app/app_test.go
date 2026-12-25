@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"reflect"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"git.sr.ht/~rjarry/aerc/lib/ui"
 	"git.sr.ht/~rjarry/aerc/models"
 	"git.sr.ht/~rjarry/aerc/worker/types"
+	"git.sr.ht/~rjarry/go-opt/v2"
 	"git.sr.ht/~rockorager/vaxis"
 )
 
@@ -168,10 +170,15 @@ func chordKeys(t *testing.T, keys ...vaxis.Key) []string {
 	config.Ui.WhichKey = true
 	config.Ui.WhichKeyDelay = time.Hour
 	config.Ui.CompletionMinChars = config.MANUAL_COMPLETE
+	config.Ui.StyleSetName, config.Ui.StyleSetDirs = "default", []string{"../stylesets"}
+	if err := config.Ui.LoadStyle(); err != nil {
+		t.Fatal(err)
+	}
 
 	var ran []string
 	aerc = Aerc{
 		tabs:       ui.NewTabs(func(ui.Drawable) *config.UIConfig { return config.Ui }),
+		prompts:    ui.NewStack(config.Ui),
 		statusbar:  ui.NewStack(config.Ui),
 		statusline: &StatusLine{},
 		cmd: func(cmd string, _ *config.AccountConfig, _ *models.MessageInfo) error {
@@ -186,6 +193,100 @@ func chordKeys(t *testing.T, keys ...vaxis.Key) []string {
 		}
 	}
 	return ran
+}
+
+// Fast typing: the keys after a binding that opens a prompt arrive before the
+// prompt could be drawn. They must not run as commands on the message list.
+func TestKeysTypedBeforeAPromptIsDrawnGoToThePrompt(t *testing.T) {
+	key := func(r rune) vaxis.Key { return vaxis.Key{Keycode: r, Text: string(r)} }
+	chordKeys(t) // sets up aerc and restores it
+	var ran []string
+	var answer string
+	aerc.cmd = func(cmd string, _ *config.AccountConfig, _ *models.MessageInfo) error {
+		if ran = append(ran, cmd); cmd == "delete" {
+			PushPrompt(NewPrompt("Sure?", func(text string) { answer = text },
+				func(context.Context, string) ([]opt.Completion, string) { return nil, "" }))
+		}
+		return nil
+	}
+	for _, k := range []vaxis.Key{
+		key('g'), key('d'), key('d'), key('a'), key('a'), {Keycode: vaxis.KeyEnter}, key('a'),
+	} {
+		aerc.Event(k)
+	}
+	if want := []string{"delete", "read"}; answer != "aa" || !reflect.DeepEqual(ran, want) {
+		t.Fatalf("answer %q, ran %q, want the first two keys to be the answer", answer, ran)
+	}
+}
+
+func TestHeldKeysGoToWhatOpens(t *testing.T) {
+	key := func(r rune) vaxis.Key { return vaxis.Key{Keycode: r, Text: string(r)} }
+	old := holdLimit
+	t.Cleanup(func() { holdLimit = old })
+	chordKeys(t)
+	var ran []string
+	aerc.cmd = func(cmd string, _ *config.AccountConfig, _ *models.MessageInfo) error {
+		ran = append(ran, cmd)
+		return nil
+	}
+	release := HoldKeys()
+	aerc.Event(key('g'))
+	aerc.Event(key('a'))
+	aerc.Event(key('a'))
+	if len(ran) != 0 {
+		t.Fatalf("ran %q while the command was still opening something", ran)
+	}
+	release()
+	release() // a command may end twice
+	aerc.Event(key('a'))
+	if want := []string{"archive", "read", "read"}; !reflect.DeepEqual(ran, want) {
+		t.Fatalf("ran %q, want %q", ran, want)
+	}
+
+	// Nothing ever opens: the keys were not meant for the list.
+	ran, holdLimit = nil, time.Millisecond
+	HoldKeys()
+	aerc.Event(key('a'))
+	select {
+	case callback := <-ui.Callbacks:
+		callback()
+	case <-time.After(5 * time.Second):
+		t.Fatal("the keyboard stays blocked")
+	}
+	if len(ran) != 0 {
+		t.Fatalf("ran %q on the message list", ran)
+	}
+	if aerc.Event(key('a')); len(ran) != 1 {
+		t.Fatal("the keyboard stays blocked")
+	}
+}
+
+func TestTerminalKeepsKeysTypedBeforeItStarts(t *testing.T) {
+	term, err := NewTerminal(exec.Command("cat"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range "ab" {
+		if !term.Event(vaxis.Key{Keycode: r, Text: string(r)}) {
+			t.Fatal("key was not taken")
+		}
+	}
+	if len(term.early) != 2 {
+		t.Fatalf("%d keys kept for the program, want 2", len(term.early))
+	}
+}
+
+func TestNoActionWhileTheFolderIsOpening(t *testing.T) {
+	acct, dirs := selectionAccount(t)
+	dirs.Open("Inbox", "", 0, nil, false)
+	open := selectionAction(t, acct.worker)
+	if _, err := acct.SelectedMessage(); !errors.Is(err, errListChanging) {
+		t.Errorf("message: %v", err)
+	}
+	if _, err := acct.MarkedMessages(); !errors.Is(err, errListChanging) {
+		t.Errorf("marked: %v", err)
+	}
+	acct.onMessage(&types.Done{Message: types.RespondTo(open)})
 }
 
 func TestBackspaceStepsBackOneKeyOfAChord(t *testing.T) {

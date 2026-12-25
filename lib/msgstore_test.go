@@ -422,3 +422,59 @@ func TestWithheldThreadsOfTheBackend(t *testing.T) {
 	store.Update(list()) // undone from elsewhere
 	checkUids(t, store, "a", "b", "b1", "c")
 }
+
+// A key pressed now would act on a row that the user does not mean.
+func TestListIsChangingUntilTheNewRowsAreThere(t *testing.T) {
+	store := testStore(t, config.UIConfig{ThreadingEnabled: true})
+	store.Update(threaded(conversation("a"), conversation("b")))
+	store.Sort(nil, nil)
+	refresh := action(t, store)
+	if store.Changing() {
+		t.Fatal("a refresh of the same list blocks the keys")
+	}
+	store.SetFilter(&types.SearchCriteria{Terms: []string{"x"}})
+	store.Sort(nil, nil)
+	filter := action(t, store)
+	store.worker.ProcessMessage(&types.Cancelled{Message: types.RespondTo(refresh)})
+	if !store.Changing() {
+		t.Fatal("the old rows can be acted on while the filter loads")
+	}
+	store.worker.ProcessMessage(&types.DirectoryThreaded{
+		Message: types.RespondTo(filter), Partial: true,
+	})
+	if store.Changing() {
+		t.Fatal("the first matches are there, but keys are still refused")
+	}
+
+	store.Update(&types.OpenDirectory{})
+	open := action(t, store)
+	if !store.Changing() {
+		t.Fatal("the rows of the last visit can be acted on")
+	}
+	store.worker.ProcessMessage(&types.Done{Message: types.RespondTo(open)})
+
+	store.Search(&types.SearchCriteria{}, func([]models.UID) {}, func() {})
+	search := action(t, store)
+	if !store.Changing() {
+		t.Fatal("the row can be acted on before the cursor is at the result")
+	}
+	store.worker.ProcessMessage(&types.SearchResults{Message: types.RespondTo(search)})
+	if store.Changing() {
+		t.Fatal("still waiting after everything arrived")
+	}
+}
+
+func TestFilterRemembersWhatTheFolderShowed(t *testing.T) {
+	store := testStore(t, config.UIConfig{ThreadingEnabled: true})
+	store.Sort(nil, nil)
+	store.Update(threaded(conversation("a", "a2"), conversation("b")))
+	if got := store.Unfiltered(); got != nil {
+		t.Fatalf("without a filter: %q", got)
+	}
+	store.SetFilter(&types.SearchCriteria{Terms: []string{"x"}})
+	store.Sort(nil, nil)
+	store.Update(threaded(conversation("a")))
+	if got := store.Unfiltered(); !slices.Contains(got, "a2") || !slices.Contains(got, "b") {
+		t.Fatalf("the user saw a2 and b, got %q", got)
+	}
+}

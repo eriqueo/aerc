@@ -326,6 +326,13 @@ message list, the message in the message viewer, etc).
 	If one fails, the conversations return and a notice with the last line of
 	its output stays on screen until *<Esc>*.
 
+	*AERC_ACTION_DIR* is a directory for the command. The file _seen_ lists the
+	IDs of the messages that were in the list, one per line, so that the command
+	can leave mail alone that arrived later. What the command writes to a file
+	_notice_ is shown until *<Esc>*, even if it succeeds.
+
+	It does nothing while another folder, filter or search result is loading.
+
 	In the message viewer, only the open message counts, not marked ones.
 
 	*-l*: Name of the action in messages.

@@ -16,6 +16,7 @@ import (
 	"git.sr.ht/~rjarry/aerc/commands"
 	cryptoutil "git.sr.ht/~rjarry/aerc/lib/crypto/util"
 	"git.sr.ht/~rjarry/aerc/lib/log"
+	"git.sr.ht/~rjarry/aerc/lib/ui"
 	"git.sr.ht/~rjarry/aerc/models"
 	mboxer "git.sr.ht/~rjarry/aerc/worker/mbox"
 	"git.sr.ht/~rjarry/aerc/worker/types"
@@ -194,6 +195,11 @@ func (p Pipe) Run(cb func()) error {
 			title = fmt.Sprintf("%d messages", len(uids))
 		}
 
+		release := func() {}
+		if !p.Background {
+			release = app.HoldKeys()
+		}
+
 		var messages []*types.FullMessage
 		var errors []error
 		done := make(chan bool, 1)
@@ -236,6 +242,7 @@ func (p Pipe) Run(cb func()) error {
 
 		go func() {
 			defer log.PanicHandler()
+			defer ui.QueueFunc(release)
 
 			select {
 			case <-done:
