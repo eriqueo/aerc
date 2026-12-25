@@ -24,8 +24,9 @@
         };
 
         # Iterate without a rebuild: nix develop → make → ./aerc
+        # Test everything before a merge: nix develop -c ./check
         devShells.default = pkgs.mkShell {
-          packages = with pkgs; [ go gnumake scdoc notmuch ];
+          packages = with pkgs; [ go gnumake scdoc notmuch tmux ripgrep ];
         };
       });
 }
