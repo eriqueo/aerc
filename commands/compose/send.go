@@ -241,6 +241,7 @@ func sendHelper(composer *app.Composer, header *mail.Header, uri *url.URL, domai
 		if err != nil {
 			ui.QueueFunc(func() {
 				composer.SetSending(false)
+				app.PushError("Message not sent.") // instead of "Sending..."
 				app.PushNotice(fmt.Sprintf(
 					"NOT sent: %v. The mail is still open, nothing is lost.", err))
 				app.NewTab(composer, tabName)
@@ -254,9 +255,9 @@ func sendHelper(composer *app.Composer, header *mail.Header, uri *url.URL, domai
 			err = <-errch
 			if err != nil {
 				errmsg := fmt.Sprintf(
-					"message sent, but copying to %v failed: %v",
+					"Message sent, but the copy to %v failed: %v",
 					copyTo, err.Error())
-				app.PushError(errmsg)
+				app.PushNotice(errmsg)
 				composer.SetSent(archive)
 				composer.Close()
 				return

@@ -680,16 +680,17 @@ func (store *MessageStore) Withhold(uids []models.UID) {
 		store.withheld[uid] = nil
 	}
 	if _, hidden := store.withheld[store.SelectedUid()]; hidden {
-		shown := store.Uids()
-		next := MagicUid
-		cursor := store.SelectedIndex()
-		for i, uid := range shown {
-			if _, hidden := store.withheld[uid]; hidden {
-				continue
-			}
-			next = uid // the last one before the cursor, else the first after
-			if i > cursor {
-				break
+		// The first row below the cursor that stays, else the last above.
+		next, below := MagicUid, false
+		for rows := store.UidsIterator(); rows.Next(); {
+			uid := rows.Value().(models.UID)
+			if uid == store.selectedUid {
+				below = true
+			} else if _, hidden := store.withheld[uid]; !hidden {
+				next = uid
+				if below {
+					break
+				}
 			}
 		}
 		store.Select(next)

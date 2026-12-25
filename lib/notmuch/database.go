@@ -258,6 +258,10 @@ func (db *Database) FindMessageByID(id string) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
+	if msg == nil {
+		// notmuch reports success when the message has left the index
+		return Message{}, fmt.Errorf("message is no longer in the mailbox: %s", id)
+	}
 	message := Message{
 		message: msg,
 	}
