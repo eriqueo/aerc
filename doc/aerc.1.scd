@@ -318,6 +318,29 @@ _<aerc-cmd ...>_
 These commands are valid in any context that has a selected message (e.g. the
 message list, the message in the message viewer, etc).
 
+*:act* [*-l* _<label>_] [*-u* _<undo-command>_] [*-k*] [*-c*] _<command>_
+	Runs a shell command that decides about whole conversations, and hides
+	them from the list at once. The headers of one message per conversation
+	are written to its standard input, in mbox format when there are several.
+	Commands run one at a time, in order, and finish even if aerc is closed.
+	If one fails, the conversations return and a notice with the last line of
+	its output stays on screen until *<Esc>*.
+
+	In the message viewer, only the open message counts, not marked ones.
+
+	*-l*: Name of the action in messages.
+
+	*-u*: Command that reverts the action. It gets the same input and the same
+	*AERC_ACTION* environment variable.
+
+	*-k*: Keep the conversations in the list.
+
+	*-c*: Close the message viewer.
+
+*:undo*
+	Reverts the last *:act* that has an undo command. An action that has not
+	started yet is cancelled instead. Repeat to go further back.
+
 *:archive* [*-m* _<strategy>_] _<scheme>_
 	Moves the selected message to the archive. The available schemes are:
 
