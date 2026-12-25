@@ -12,6 +12,7 @@ import (
 	"git.sr.ht/~rjarry/aerc/lib/ui"
 	"git.sr.ht/~rjarry/aerc/models"
 	"git.sr.ht/~rjarry/aerc/worker/types"
+	"git.sr.ht/~rockorager/vaxis"
 )
 
 func TestMainThreadIPCHandlerQueuesCommand(t *testing.T) {
@@ -70,8 +71,162 @@ func TestMainThreadIPCHandlerQueuesCommand(t *testing.T) {
 }
 
 func TestIPCHandlerUsesMainThreadQueue(t *testing.T) {
-	if _, ok := IPCHandler().(mainThreadIPCHandler); !ok {
-		t.Fatal("IPCHandler bypasses mainThreadIPCHandler")
+	old := aerc.cmd
+	t.Cleanup(func() { aerc.cmd = old })
+	ran := make(chan string, 1)
+	aerc.cmd = func(cmd string, _ *config.AccountConfig, _ *models.MessageInfo) error {
+		ran <- cmd
+		return nil
+	}
+	handler := IPCHandler()
+	result := make(chan error, 1)
+	go func() { result <- handler.Command([]string{":archive flat"}) }()
+
+	var callback func()
+	select {
+	case callback = <-ui.Callbacks:
+	case <-time.After(time.Second):
+		t.Fatal("IPC command did not reach the UI queue")
+	}
+	if len(ran) != 0 {
+		t.Fatal("IPC command ran outside the main loop")
+	}
+	callback()
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if got := <-ran; got != ":archive flat" {
+		t.Fatalf("ran %q", got)
+	}
+}
+
+func TestFailedOpenCanBeRetried(t *testing.T) {
+	for name, failure := range map[string]func(types.Message) types.WorkerMessage{
+		"error": func(m types.Message) types.WorkerMessage {
+			return &types.Error{Message: m, Error: errors.New("no such folder")}
+		},
+		"cancelled": func(m types.Message) types.WorkerMessage { return &types.Cancelled{Message: m} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			acct, dirs := selectionAccount(t)
+			oldStatus, oldUi := aerc.statusline, *config.Ui
+			t.Cleanup(func() { aerc.statusline, *config.Ui = oldStatus, oldUi })
+			aerc.statusline = &StatusLine{}
+			config.Ui.StyleSetName, config.Ui.StyleSetDirs = "default", []string{"../stylesets"}
+			if err := config.Ui.LoadStyle(); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			dirs.Open("Inbox", "", 0, func(types.WorkerMessage) { calls++ }, false)
+			open := selectionAction(t, acct.worker)
+			acct.onMessage(failure(types.RespondTo(open)))
+			if dirs.IsOpening() || calls != 1 {
+				t.Fatalf("after failure: opening=%v callbacks=%d", dirs.IsOpening(), calls)
+			}
+			// A folder still marked as opening would suppress the default folder.
+			acct.onMessage(&types.Done{Message: types.RespondTo(&types.ListDirectories{})})
+			retry := selectionAction(t, acct.worker)
+			if retry.Directory != "Inbox" {
+				t.Fatalf("retry opened %q", retry.Directory)
+			}
+			acct.onMessage(&types.Done{Message: types.RespondTo(retry)})
+		})
+	}
+}
+
+// chordKeys feeds keys to the real event handler with g-prefixed bindings and
+// returns the commands that ran.
+func chordKeys(t *testing.T, keys ...vaxis.Key) []string {
+	t.Helper()
+	oldAerc, oldBinds, oldUi := aerc, *config.Binds, *config.Ui
+	t.Cleanup(func() {
+		aerc.hideWhichKey()
+		aerc, *config.Binds, *config.Ui = oldAerc, oldBinds, oldUi
+	})
+	binds := config.NewKeyBindings()
+	binds.ExKey = config.KeyStroke{Key: ':'}
+	for in, out := range map[string]string{
+		"gda": ":delete all<Enter>", "gdd": ":delete<Enter>", "ga": ":archive<Enter>", "a": ":read<Enter>",
+	} {
+		b, err := config.ParseBinding(in, out, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		binds.Add(b)
+	}
+	config.Binds.Global = binds
+	config.Ui.WhichKey = true
+	config.Ui.WhichKeyDelay = time.Hour
+	config.Ui.CompletionMinChars = config.MANUAL_COMPLETE
+
+	var ran []string
+	aerc = Aerc{
+		tabs:       ui.NewTabs(func(ui.Drawable) *config.UIConfig { return config.Ui }),
+		statusbar:  ui.NewStack(config.Ui),
+		statusline: &StatusLine{},
+		cmd: func(cmd string, _ *config.AccountConfig, _ *models.MessageInfo) error {
+			ran = append(ran, cmd)
+			return nil
+		},
+	}
+	for _, key := range keys {
+		aerc.Event(key)
+		if shown := !aerc.whichKeyAt.IsZero(); shown != (len(aerc.pendingKeys) > 0) {
+			t.Fatalf("popover armed=%v with %d pending keys", shown, len(aerc.pendingKeys))
+		}
+	}
+	return ran
+}
+
+func TestBackspaceStepsBackOneKeyOfAChord(t *testing.T) {
+	key := func(r rune) vaxis.Key { return vaxis.Key{Keycode: r, Text: string(r)} }
+	back := vaxis.Key{Keycode: vaxis.KeyBackspace}
+	for name, test := range map[string]struct {
+		keys []vaxis.Key
+		want []string
+	}{
+		"plain chord":          {[]vaxis.Key{key('g'), key('d'), key('d')}, []string{"delete"}},
+		"one level":            {[]vaxis.Key{key('g'), key('d'), back, key('a')}, []string{"archive"}},
+		"back to nothing":      {[]vaxis.Key{key('g'), back, key('a')}, []string{"read"}},
+		"ctrl key is no chord": {[]vaxis.Key{{Keycode: 'g', Modifiers: vaxis.ModCtrl}, key('a')}, []string{"read"}},
+		"modified backspace aborts": {
+			[]vaxis.Key{key('g'), key('d'), {Keycode: vaxis.KeyBackspace, Modifiers: vaxis.ModCtrl}, key('a')},
+			[]string{"read"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := chordKeys(t, test.keys...); !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("ran %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// The popover tells the user what the next key does, so a wrong label can make
+// them delete or archive by mistake.
+func TestWhichKeyLabelsNextKey(t *testing.T) {
+	var matches []*config.Binding
+	for _, b := range [][3]string{
+		{"gda", ":delete all<Enter>", ""}, {"gdd", ":delete<Enter>", ""}, {"gxx", ":x<Enter>", ""},
+		{"ga", ":archive flat", ""}, {"gu", ":unsubscribe<Enter>", "leave list"},
+		{"gs", ":term /nix/store/abc/bin/sync now<Enter>", ""}, {"g", ":first<Enter>", ""},
+	} {
+		binding, err := config.ParseBinding(b[0], b[1], b[2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		matches = append(matches, binding)
+	}
+	wk := newWhichKey(&config.UIConfig{WhichKeyGroups: map[string]string{"d": "delete"}}, matches, 1)
+	want := []whichKeyEntry{
+		{"a", "archive flat", false},
+		{"d", "delete +2", true},
+		{"s", "term sync", false},
+		{"u", "leave list", false},
+		{"x", "+1", true},
+	}
+	if !reflect.DeepEqual(wk.entries, want) {
+		t.Fatalf("entries = %+v, want %+v", wk.entries, want)
 	}
 }
 

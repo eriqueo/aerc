@@ -123,6 +123,10 @@ func TestGetMatchingBindings(t *testing.T) {
 	gi, _ := ParseKeyStrokes("gi")
 	assert.Empty(bindings.GetMatchingBindings(gi))
 
+	// Modifiers are part of the key.
+	ctrlG, _ := ParseKeyStrokes("<C-g>")
+	assert.Empty(bindings.GetMatchingBindings(ctrlG))
+
 	// Non-matching prefix yields nothing.
 	x, _ := ParseKeyStrokes("x")
 	assert.Empty(bindings.GetMatchingBindings(x))

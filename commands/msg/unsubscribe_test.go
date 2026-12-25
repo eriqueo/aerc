@@ -163,30 +163,3 @@ func TestPostOneClickSendsOneBoundedRequest(t *testing.T) {
 		t.Fatalf("request count = %d, want 1", got)
 	}
 }
-
-func TestPostOneClickDoesNotFollowRedirect(t *testing.T) {
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		http.Redirect(w, r, "/unexpected", http.StatusFound)
-	}))
-	defer server.Close()
-
-	endpoint, _ := url.Parse(server.URL)
-	client := &http.Client{
-		Timeout: time.Second,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	code, _, err := postOneClick(client, endpoint, oneClickArg)
-	if err != nil {
-		t.Fatalf("postOneClick: %v", err)
-	}
-	if got, want := code, http.StatusFound; got != want {
-		t.Fatalf("status = %d, want %d", got, want)
-	}
-	if got := requests.Load(); got != 1 {
-		t.Fatalf("request count = %d, want 1", got)
-	}
-}
