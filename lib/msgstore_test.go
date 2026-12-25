@@ -272,3 +272,20 @@ func TestPartialListOnlyFillsAnEmptyList(t *testing.T) {
 	checkUids(t, store, "a", "b")
 	checkSelected(t, store, "a")
 }
+
+func TestNewFilterStopsTheOldList(t *testing.T) {
+	store := testStore(t, config.UIConfig{ThreadingEnabled: true})
+	store.Sort(nil, nil)
+	first := action(t, store).(*types.FetchDirectoryThreaded)
+	store.Sort(nil, nil)
+	refresh := action(t, store).(*types.FetchDirectoryThreaded)
+	if first.Context.Err() != nil {
+		t.Fatal("a refresh stopped the same list")
+	}
+	store.SetFilter(&types.SearchCriteria{Terms: []string{"x"}})
+	store.Sort(nil, nil)
+	filtered := action(t, store).(*types.FetchDirectoryThreaded)
+	if refresh.Context.Err() == nil || filtered.Context.Err() != nil {
+		t.Fatal("the filter waits for the complete list")
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"git.sr.ht/~rjarry/aerc/config"
 	"git.sr.ht/~rjarry/aerc/models"
@@ -262,4 +263,38 @@ func TestLongListStartsWithNewestThreads(t *testing.T) {
 	if !ok || full.Partial || len(full.Threads) != 130 || full.Threads[129].Uid != top {
 		t.Fatal("the complete list did not follow")
 	}
+}
+
+func TestMessageOpensWhileListIsLoading(t *testing.T) {
+	w := testWorker(t, conversations...)
+	// the list calls serveReads for every thread
+	serve := func() (headers int) {
+		for range 50 {
+			got, _ := messages(w, func() error { w.serveReads("*"); return nil })
+			for _, msg := range got {
+				if _, ok := msg.(*types.MessageInfo); ok {
+					headers++
+				}
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return headers
+	}
+	read := func() *types.FetchMessageHeaders {
+		return &types.FetchMessageHeaders{
+			Context: context.Background(), Uids: []models.UID{"a1"},
+		}
+	}
+	w.w.PostAction(&types.ModifyLabels{Uids: []models.UID{"a1"}}, nil)
+	w.w.PostAction(read(), nil)
+	if n := serve(); n != 1 || len(w.deferred) != 1 {
+		t.Fatalf("%d messages read, %d actions deferred; want 1, 1", n, len(w.deferred))
+	}
+	// a message that is about to move must not be read from its old place
+	w.w.PostAction(&types.MoveMessages{Uids: []models.UID{"a1"}}, nil)
+	w.w.PostAction(read(), nil)
+	if n := serve(); n != 0 || len(w.deferred) != 2 {
+		t.Fatalf("%d messages read, %d actions deferred; want 0, 2", n, len(w.deferred))
+	}
+	<-w.w.Actions()
 }

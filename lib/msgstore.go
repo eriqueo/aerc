@@ -54,6 +54,9 @@ type MessageStore struct {
 	cursorHint cursorHint
 	// identifies the latest list request
 	sortSeq int
+	// stops the latest list request, which was for fetchFilter
+	cancelFetch context.CancelFunc
+	fetchFilter *types.SearchCriteria
 
 	sortCriteria []*types.SortCriterion
 	sortDefault  []*types.SortCriterion
@@ -1203,6 +1206,14 @@ func (store *MessageStore) Sort(criteria []*types.SortCriterion, cb func(types.W
 	store.sortSeq++
 	seq := store.sortSeq
 
+	if store.cancelFetch != nil && store.fetchFilter != store.filter {
+		// do not wait for a list that nobody wants to see anymore
+		store.cancelFetch()
+	}
+	ctx, cancel := context.WithCancel(store.ctx)
+	store.cancelFetch = cancel
+	store.fetchFilter = store.filter
+
 	handle_return := func(msg types.WorkerMessage) {
 		switch msg.(type) {
 		case *types.Done, *types.Error, *types.Cancelled, *types.Unsupported:
@@ -1219,14 +1230,14 @@ func (store *MessageStore) Sort(criteria []*types.SortCriterion, cb func(types.W
 
 	if store.threadedView && !store.buildThreads {
 		store.worker.PostAction(&types.FetchDirectoryThreaded{
-			Context:       store.ctx,
+			Context:       ctx,
 			SortCriteria:  criteria,
 			Filter:        store.filter,
 			ThreadContext: store.threadContext,
 		}, handle_return)
 	} else {
 		store.worker.PostAction(&types.FetchDirectoryContents{
-			Context:      store.ctx,
+			Context:      ctx,
 			SortCriteria: criteria,
 			Filter:       store.filter,
 		}, handle_return)

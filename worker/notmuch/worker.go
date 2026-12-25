@@ -51,6 +51,8 @@ type worker struct {
 	setupErr            error
 	currentSortCriteria []*types.SortCriterion
 	pendingCounts       []dirCount
+	deferred            []types.WorkerMessage
+	listedQuery         string
 	watcher             watchers.FSWatcher
 	watcherDebounce     *time.Timer
 	capabilities        *models.Capabilities
@@ -84,6 +86,12 @@ func (w *worker) Run() {
 	ready := make(chan struct{})
 	close(ready)
 	for {
+		if len(w.deferred) > 0 {
+			action := w.deferred[0]
+			w.deferred = w.deferred[1:]
+			w.handleAction(action)
+			continue
+		}
 		var counting chan struct{}
 		if len(w.pendingCounts) > 0 {
 			counting = ready
@@ -119,7 +127,50 @@ func (w *worker) Run() {
 
 func (w *worker) handleAction(action types.WorkerMessage) {
 	msg := w.w.ProcessAction(action)
-	err := w.handleMessage(msg)
+	w.reply(msg, w.handleMessage(msg))
+}
+
+// serveReads answers requests to read messages while the worker is busy with a
+// long list, so that mail can be opened in the meantime. All other actions wait
+// for their turn. Reading may overtake changes to labels and flags, but nothing
+// that moves messages or changes the folder. query is the list in progress.
+func (w *worker) serveReads(query string) {
+	for _, action := range w.deferred {
+		switch action.(type) {
+		case *types.FlagMessages, *types.ModifyLabels:
+		default:
+			return
+		}
+	}
+	select {
+	case action := <-w.w.Actions():
+		switch msg := action.(type) {
+		case *types.FetchMessageHeaders:
+			w.w.ProcessAction(msg)
+			w.reply(msg, w.handleFetchMessageHeaders(msg))
+		case *types.FetchMessageBodyPart:
+			w.w.ProcessAction(msg)
+			w.reply(msg, w.handleFetchMessageBodyPart(msg))
+		case *types.FetchFullMessages:
+			w.w.ProcessAction(msg)
+			w.reply(msg, w.handleFetchFullMessages(msg))
+		case *types.SearchDirectory:
+			if query != w.listedQuery {
+				// the results would refer to messages that are not listed yet
+				w.deferred = append(w.deferred, action)
+				return
+			}
+			w.w.ProcessAction(msg)
+			w.reply(msg, w.handleSearchDirectory(msg))
+		default:
+			w.deferred = append(w.deferred, action)
+		}
+	default:
+	}
+}
+
+// reply reports the outcome of an action if it failed.
+func (w *worker) reply(msg types.WorkerMessage, err error) {
 	switch {
 	case errors.Is(err, errUnsupported):
 		w.w.PostMessage(&types.Unsupported{
@@ -785,7 +836,8 @@ func (w *worker) emitDirectoryThreaded(parent types.WorkerMessage) error {
 	if sorted {
 		first = func(threads []*types.Thread) { w.emitFirstThreads(parent, threads) }
 	}
-	threads, err := w.db.ThreadsFromQuery(ctx, query, threadContext, collect, first)
+	threads, err := w.db.ThreadsFromQuery(ctx, query, threadContext, collect, first,
+		func() { w.serveReads(query) })
 	if err != nil {
 		return queryError(typed, err)
 	}
@@ -809,6 +861,7 @@ func (w *worker) emitDirectoryThreaded(parent types.WorkerMessage) error {
 		Message: types.RespondTo(parent),
 		Threads: threads,
 	}, nil)
+	w.listedQuery = query
 	return nil
 }
 

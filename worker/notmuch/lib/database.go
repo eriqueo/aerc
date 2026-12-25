@@ -214,9 +214,10 @@ const firstThreads = 100
 // ThreadsFromQuery returns the threads that match the query, from the oldest to
 // the newest. If collect is set, it is called with every matching message. If
 // first is set, it is called with the newest threads as soon as they are known,
-// unless that is all of them.
+// unless that is all of them. If tick is set, it is called for every thread.
 func (db *DB) ThreadsFromQuery(ctx context.Context, q string, entireThread bool,
 	collect func(*notmuch.Message), first func([]*types.Thread),
+	tick func(),
 ) ([]*types.Thread, error) {
 	query, err := db.newQuery(q)
 	if err != nil {
@@ -244,6 +245,9 @@ func (db *DB) ThreadsFromQuery(ctx context.Context, q string, entireThread bool,
 				newest := slices.Clone(res)
 				slices.Reverse(newest)
 				first(newest)
+			}
+			if tick != nil {
+				tick()
 			}
 			thread := threads.Thread()
 			tlm := thread.TopLevelMessages()
