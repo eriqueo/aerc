@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"os/exec"
+	"path/filepath"
 	"sync/atomic"
 
 	"git.sr.ht/~rjarry/aerc/config"
@@ -199,7 +200,7 @@ func (term *Terminal) Event(event vaxis.Event) bool {
 func (t *Terminal) RenderTitle() string {
 	title := t.title
 	if title == "" {
-		title = t.cmd.Path
+		title = filepath.Base(t.cmd.Path)
 	}
 
 	data := state.NewDataSetter()

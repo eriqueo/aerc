@@ -21,6 +21,10 @@ type UIConfig struct {
 	IndexHeaders    bool         `ini:"index-headers" default:"false"`
 	ColumnSeparator string       `ini:"column-separator" default:"  "`
 
+	// Layout used when the terminal is narrower than NarrowWidth.
+	NarrowWidth        int          `ini:"narrow-width" default:"0"`
+	NarrowIndexColumns []*ColumnDef `ini:"narrow-index-columns" parse:"ParseIndexColumns"`
+
 	DirListLeft  *template.Template `ini:"dirlist-left" default:"{{.Folder}}"`
 	DirListRight *template.Template `ini:"dirlist-right" default:"{{if .Unread}}{{humanReadable .Unread}}{{end}}"`
 
@@ -94,6 +98,8 @@ type UIConfig struct {
 	ReverseOrder       bool `ini:"reverse-msglist-order"`
 	ReverseThreadOrder bool `ini:"reverse-thread-order"`
 	SortThreadSiblings bool `ini:"sort-thread-siblings"`
+
+	ThreadMaxIndent int `ini:"thread-max-indent" default:"0"`
 
 	ThreadPrefixTip                string `ini:"thread-prefix-tip" default:">"`
 	ThreadPrefixIndent             string `ini:"thread-prefix-indent" default:" "`

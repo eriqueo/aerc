@@ -23,7 +23,6 @@ type MessageList struct {
 	Scrollable
 	height        int
 	width         int
-	nmsgs         int
 	spinner       *Spinner
 	store         *lib.MessageStore
 	isInitalizing bool
@@ -73,10 +72,7 @@ func (ml *MessageList) Draw(ctx *ui.Context) {
 	uiConfig := SelectedAccountUiConfig()
 	// Reserve the top row for a column-header row when index-headers is set;
 	// the message rows occupy the remaining height.
-	headerRows := 0
-	if uiConfig.IndexHeaders {
-		headerRows = 1
-	}
+	headerRows := ml.headerRows()
 	ml.height = ctx.Height() - headerRows
 	ml.width = ctx.Width()
 	ctx.Fill(0, 0, ctx.Width(), ctx.Height(), ' ',
@@ -85,7 +81,8 @@ func (ml *MessageList) Draw(ctx *ui.Context) {
 	acct := SelectedAccount()
 	store := ml.Store()
 	if store == nil || acct == nil || len(store.Uids()) == 0 {
-		if ml.isInitalizing {
+		if ml.isInitalizing || (store != nil && store.Sorting) {
+			// the list is on its way, do not claim that it is empty
 			ml.spinner.Draw(ctx)
 		} else {
 			ml.spinner.Stop()
@@ -126,9 +123,9 @@ func (ml *MessageList) Draw(ctx *ui.Context) {
 		if params.err != nil {
 			var style vaxis.Style
 			if params.uid == store.SelectedUid() {
-				style = uiConfig.GetStyle(config.STYLE_ERROR)
-			} else {
 				style = uiConfig.GetStyleSelected(config.STYLE_ERROR)
+			} else {
+				style = uiConfig.GetStyle(config.STYLE_ERROR)
 			}
 			c.Printf(0, r, style, "error: %s", params.err)
 			return true
@@ -157,9 +154,13 @@ func (ml *MessageList) Draw(ctx *ui.Context) {
 		return style
 	}
 
+	columns := uiConfig.IndexColumns
+	if acct.isNarrow() && len(uiConfig.NarrowIndexColumns) > 0 {
+		columns = uiConfig.NarrowIndexColumns
+	}
 	table := ui.NewTable(
 		ml.height,
-		uiConfig.IndexColumns,
+		columns,
 		uiConfig.ColumnSeparator,
 		customDraw,
 		getRowStyle,
@@ -352,10 +353,23 @@ func (ml *MessageList) MouseEvent(localX int, localY int, event vaxis.Event) {
 
 func (ml *MessageList) Clicked(x, y int) (int, bool) {
 	store := ml.Store()
-	if store == nil || ml.nmsgs == 0 || y >= ml.nmsgs {
+	if store == nil {
 		return 0, false
 	}
-	return y + ml.Scroll(), true
+	// the column headers are not a message
+	index := y - ml.headerRows() + ml.Scroll()
+	if y < ml.headerRows() || index >= len(store.Uids()) {
+		return 0, false
+	}
+	return index, true
+}
+
+// headerRows returns the number of rows above the first message.
+func (ml *MessageList) headerRows() int {
+	if SelectedAccountUiConfig().IndexHeaders {
+		return 1
+	}
+	return 0
 }
 
 func (ml *MessageList) Height() int {
@@ -380,15 +394,7 @@ func (ml *MessageList) SetStore(store *lib.MessageStore) {
 	ml.store = store
 	if store != nil {
 		ml.spinner.Stop()
-		uids := store.Uids()
-		ml.nmsgs = len(uids)
 		store.OnUpdate(ml.storeUpdate)
-		store.OnFilterChange(func(store *lib.MessageStore) {
-			if ml.Store() != store {
-				return
-			}
-			ml.nmsgs = len(store.Uids())
-		})
 	} else {
 		ml.spinner.Start()
 	}
@@ -554,7 +560,12 @@ func threadPrefix(t *types.Thread, reverse bool, msglist bool) string {
 		prefix = uiConfig.ThreadPrefixLone
 	}
 
+	level := 1
 	for n := t.Parent; n != nil && n.Parent != nil; n = n.Parent {
+		level++
+		if uiConfig.ThreadMaxIndent > 0 && level > uiConfig.ThreadMaxIndent {
+			break
+		}
 		if n.NextSibling != nil {
 			prefix = uiConfig.ThreadPrefixStem +
 				uiConfig.ThreadPrefixIndent + prefix

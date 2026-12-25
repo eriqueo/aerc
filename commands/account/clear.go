@@ -38,10 +38,10 @@ func (c Clear) Execute(args []string) error {
 		return errors.New("Cannot perform action. Messages still loading")
 	}
 
-	if c.Selected {
-		defer store.Select("")
-	}
 	store.ApplyClear()
+	if c.Selected {
+		store.FirstOnUpdate()
+	}
 	acct.SetStatus(state.SearchFilterClear())
 
 	return nil

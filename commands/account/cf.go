@@ -102,7 +102,7 @@ func (c ChangeFolder) Execute([]string) error {
 	}
 
 	finalize := func(msg types.WorkerMessage) {
-		handleDirOpenResponse(acct, msg)
+		handleDirOpenResponse(acct, target, false, msg)
 	}
 
 	dirlist := acct.Directories()
@@ -124,18 +124,27 @@ func (c ChangeFolder) Execute([]string) error {
 	return nil
 }
 
-func handleDirOpenResponse(acct *app.AccountView, msg types.WorkerMessage) {
+// handleDirOpenResponse finishes an explicit folder change. replaced is true if
+// the folder now displays the results of another query.
+func handleDirOpenResponse(acct *app.AccountView, folder string, replaced bool,
+	msg types.WorkerMessage,
+) {
 	// As we're waiting for the worker to report status we must run
 	// the rest of the actions in this callback.
 	switch msg := msg.(type) {
 	case *types.Error:
 		app.PushError(msg.Error.Error())
 	case *types.Done:
-		// reset store filtering if we switched folders
-		store := acct.Store()
-		if store != nil {
-			store.ApplyClear()
-			acct.SetStatus(state.SearchFilterClear())
+		// Reset filtering in the folder that we leave and in the one that we
+		// open. The list is about to be fetched, no need to do it here.
+		for _, name := range []string{acct.SelectedDirectory(), folder} {
+			if store, ok := acct.Directories().MsgStore(name); ok {
+				store.ResetFilter()
+			}
+			acct.SetFolderStatus(name, state.SearchFilterClear())
+		}
+		if store, ok := acct.Directories().MsgStore(folder); ok && replaced {
+			store.ResetList()
 		}
 		// focus account tab
 		acct.Select()

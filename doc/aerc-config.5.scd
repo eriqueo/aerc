@@ -158,6 +158,18 @@ These options are configured in the *[ui]* section of _aerc.conf_.
 
 	Default: _false_
 
+*narrow-width* = _<int>_
+	When the terminal has fewer columns than this value, hide the folder
+	list and use *narrow-index-columns* instead of *index-columns*. _0_
+	disables the narrow layout.
+
+	Default: _0_
+
+*narrow-index-columns* = _<column1,column2,column3...>_
+	Same as *index-columns*, for terminals narrower than *narrow-width*.
+	Uses the same *column-<name>* settings. If not set, *index-columns* is
+	used at every width.
+
 *column-separator* = _"<separator>"_
 	String separator inserted between columns. When a column width specifier
 	is an exact number of characters, the separator is added to it (i.e. the
@@ -697,6 +709,12 @@ following configurable prefix parts:
 	Define the connector for the dummy head.
 
 	Default: _┬─_
+
+*thread-max-indent* = _<int>_
+	Do not indent replies deeper than this many levels. This keeps the
+	subject column readable in long conversations. _0_ means no limit.
+
+	Default: _0_
 
 *thread-prefix-dummy-reverse* = _<string>_
 	Define the connector for the dummy head in reversed threads.

@@ -63,10 +63,14 @@ func (np NextPrevMsg) Execute(args []string) error {
 		n = int(float64(acct.Messages().Height()) * (float64(n) / 100.0))
 	}
 	if args[0] == "prev-message" || args[0] == "prev" {
-		store.NextPrev(-n)
-	} else {
-		store.NextPrev(n)
+		n = -n
 	}
+	if mv, ok := app.SelectedTabContent().(*app.MessageViewer); ok {
+		if view := mv.MessageView(); view != nil && mv.Store() == store {
+			n = store.AlignCursor(view.MessageInfo(), n)
+		}
+	}
+	store.NextPrev(n)
 
 	if mv, ok := app.SelectedTabContent().(*app.MessageViewer); ok {
 		reloadViewer := func(nextMsg *models.MessageInfo) {
