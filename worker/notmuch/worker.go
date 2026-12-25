@@ -558,55 +558,67 @@ func (w *worker) handleFetchFullMessages(msg *types.FetchFullMessages) error {
 }
 
 func (w *worker) handleAnsweredMessages(msg *types.AnsweredMessages) error {
+	var failed []error
 	for _, uid := range msg.Uids {
 		m, err := w.msgFromUid(uid)
 		if err != nil {
 			w.w.Errorf("could not get message: %v", err)
-			w.err(msg, err)
+			failed = append(failed, err)
 			continue
 		}
 		if err := m.MarkAnswered(msg.Answered); err != nil {
 			w.w.Errorf("could not mark message as answered: %v", err)
-			w.err(msg, err)
+			failed = append(failed, err)
 			continue
 		}
+	}
+	if len(failed) > 0 {
+		return errors.Join(failed...) // and never "done"
 	}
 	w.done(msg)
 	return nil
 }
 
 func (w *worker) handleForwardedMessages(msg *types.ForwardedMessages) error {
+	var failed []error
 	for _, uid := range msg.Uids {
 		m, err := w.msgFromUid(uid)
 		if err != nil {
 			w.w.Errorf("could not get message: %v", err)
-			w.err(msg, err)
+			failed = append(failed, err)
 			continue
 		}
 		if err := m.MarkForwarded(msg.Forwarded); err != nil {
 			w.w.Errorf("could not mark message as forwarded: %v", err)
-			w.err(msg, err)
+			failed = append(failed, err)
 			continue
 		}
+	}
+	if len(failed) > 0 {
+		return errors.Join(failed...) // and never "done"
 	}
 	w.done(msg)
 	return nil
 }
 
 func (w *worker) handleFlagMessages(msg *types.FlagMessages) error {
+	var failed []error
 	for _, uid := range msg.Uids {
 		m, err := w.msgFromUid(uid)
 		if err != nil {
 			w.w.Errorf("could not get message: %v", err)
-			w.err(msg, err)
+			failed = append(failed, err)
 			continue
 		}
 		if err := m.SetFlag(msg.Flags, msg.Enable); err != nil {
 			w.w.Errorf("could not set flag %v as %t for message: %v",
 				msg.Flags, msg.Enable, err)
-			w.err(msg, err)
+			failed = append(failed, err)
 			continue
 		}
+	}
+	if len(failed) > 0 {
+		return errors.Join(failed...) // and never "done"
 	}
 	w.done(msg)
 	return nil

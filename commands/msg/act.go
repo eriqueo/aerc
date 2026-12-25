@@ -97,8 +97,16 @@ func (a Act) Execute(args []string) error {
 	if err != nil {
 		return err
 	}
-	infos, err := commands.MsgInfoFromUids(store, uids, h.statusInfo)
-	if err != nil {
+	var infos []*models.MessageInfo
+	mv, inViewer := h.msgProvider.(*app.MessageViewer)
+	if inViewer {
+		// A sync may have sorted the open message into another folder.
+		info, err := mv.SelectedMessage()
+		if err != nil {
+			return err
+		}
+		infos = append(infos, info)
+	} else if infos, err = commands.MsgInfoFromUids(store, uids, h.statusInfo); err != nil {
 		return err
 	}
 	if a.Label == "" {
@@ -118,7 +126,7 @@ func (a Act) Execute(args []string) error {
 	if !act.keep {
 		store.Withhold(act.uids)
 	}
-	if mv, ok := app.SelectedTabContent().(*app.MessageViewer); ok && a.Close {
+	if inViewer && a.Close {
 		app.RemoveTab(mv, true)
 	}
 	return nil

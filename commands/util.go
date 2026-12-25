@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -234,7 +235,7 @@ func MsgInfoFromUids(store *lib.MessageStore, uids []models.UID, statusInfo func
 		var ok bool
 		infos[i], ok = store.Messages[uid]
 		if !ok {
-			return nil, fmt.Errorf("uid not found")
+			return nil, errors.New("This message is no longer in the folder")
 		}
 		if infos[i] == nil {
 			needHeaders = append(needHeaders, uid)
