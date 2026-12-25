@@ -32,7 +32,16 @@ func root(kind string) string {
 
 // Create makes a new locked entry of the given kind.
 func Create(kind string) (*Entry, error) {
-	parent := root(kind)
+	return create(root(kind))
+}
+
+// CreateTemp makes an entry in the temporary directory, for when the state
+// directory cannot be written. Orphans never finds it.
+func CreateTemp() (*Entry, error) {
+	return create(os.TempDir())
+}
+
+func create(parent string) (*Entry, error) {
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return nil, err
 	}

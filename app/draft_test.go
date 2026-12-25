@@ -138,3 +138,23 @@ func TestLongLineIsNotCutOff(t *testing.T) {
 		t.Fatalf("body has %d bytes (%v), want all of it", body.Len(), err)
 	}
 }
+
+func TestUnwritableStateDirectoryDoesNotStopAMail(t *testing.T) {
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", blocked)
+	t.Setenv("TMPDIR", t.TempDir())
+	entry, unprotected, err := newDraftEntry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer entry.Remove()
+	if err := entry.Write(draftBody, []byte("text")); err != nil || !unprotected {
+		t.Fatalf("unprotected = %v, %v", unprotected, err)
+	}
+	if !pendingNotices.dismiss() {
+		t.Fatal("nobody was told that the draft is not protected")
+	}
+}

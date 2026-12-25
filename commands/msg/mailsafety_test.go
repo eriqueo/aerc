@@ -181,7 +181,8 @@ func newSafetyApp(t *testing.T, names ...string) *safetyApp {
 		}
 		return path
 	}
-	t.Setenv("TMPDIR", a.dir) // drafts
+	t.Setenv("TMPDIR", a.dir)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(a.dir, "state")) // drafts
 	// Links are recorded here instead of being opened in a browser.
 	opener := write("opener",
 		"#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"${0%/*}/opened\"\n", 0o700)

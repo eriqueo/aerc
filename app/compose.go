@@ -97,7 +97,7 @@ func NewComposer(
 		h = new(mail.Header)
 	}
 
-	draft, err := spool.Create(draftKind)
+	draft, unprotected, err := newDraftEntry()
 	if err != nil {
 		return nil, fmt.Errorf("cannot store the draft: %w", err)
 	}
@@ -117,6 +117,9 @@ func NewComposer(
 		email:      email,
 		draft:      draft,
 		worker:     worker,
+
+		draftFailed: unprotected,
+
 		// You have to backtab to get to "From", since you usually don't edit it
 		focused:   1,
 		completer: nil,

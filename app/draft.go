@@ -59,6 +59,25 @@ type savedDraft struct {
 	PristineBody  string
 }
 
+// newDraftEntry falls back to the temporary directory: a full or read-only
+// state directory must not stop anyone from writing mail.
+func newDraftEntry() (entry *spool.Entry, unprotected bool, err error) {
+	entry, err = spool.Create(draftKind)
+	if err == nil {
+		return entry, false, nil
+	}
+	reason := err
+	if entry, err = spool.CreateTemp(); err != nil {
+		return nil, true, reason
+	}
+	pushUnprotected(reason)
+	return entry, true, nil
+}
+
+func pushUnprotected(err error) {
+	PushNotice(fmt.Sprintf("This draft is not protected against a crash: %v", err))
+}
+
 func digest(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -164,7 +183,7 @@ func (c *Composer) saveDraft() {
 	}
 	if !c.draftFailed {
 		c.draftFailed = true
-		PushNotice(fmt.Sprintf("This draft is not protected against a crash: %v", err))
+		pushUnprotected(err)
 	}
 }
 
