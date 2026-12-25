@@ -151,6 +151,12 @@ func TestQueuedActionSurvivesAsUnfinishedWork(t *testing.T) {
 	queued := r.do("b", "true")
 	queued.entry.Release() // what the kernel does when aerc is killed
 	found := spool.Orphans(actionKind)
+	// The first action may be starting its process right now. Between fork and
+	// exec that process shares every lock.
+	for i := 0; i < 200 && len(found) == 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+		found = spool.Orphans(actionKind)
+	}
 	if len(found) != 1 || found[0].ID() != queued.entry.ID() {
 		t.Fatalf("found %d unfinished actions, want the queued one", len(found))
 	}
