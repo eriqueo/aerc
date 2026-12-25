@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -268,6 +269,7 @@ func trimSignature(message string) string {
 	var res strings.Builder
 
 	input := bufio.NewScanner(strings.NewReader(message))
+	input.Buffer(nil, math.MaxInt) // the default limit drops long lines silently
 
 	for input.Scan() {
 		line := input.Text()

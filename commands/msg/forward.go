@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand"
 	"os"
 	"path"
@@ -65,6 +66,41 @@ func (*forward) CompleteAccount(arg string) []string {
 
 func (f forward) Execute(args []string) error {
 	return f.compose(app.SelectedTabContent().(app.ProvidesMessage))
+}
+
+// attachedParts returns every part except the quoted text and the other
+// renderings of that same text.
+func attachedParts(bs *models.BodyStructure, quoted []int) [][]int {
+	var parts [][]int
+next:
+	for _, p := range lib.FindAllNonMultipart(bs, nil, nil) {
+		if lib.EqualParts(p, quoted) {
+			continue
+		}
+		for i := 0; i < len(p) && i < len(quoted); i++ {
+			parent, err := bs.PartAtIndex(p[:i])
+			if err != nil {
+				break
+			}
+			if p[i] == quoted[i] {
+				continue
+			}
+			if strings.EqualFold(parent.MIMESubType, "alternative") {
+				alt, err := bs.PartAtIndex(p)
+				if err != nil {
+					break
+				}
+				// an invitation is also sent as an alternative: keep it
+				if mime := alt.FullMIMEType(); mime == "text/plain" ||
+					mime == "text/html" {
+					continue next
+				}
+			}
+			break
+		}
+		parts = append(parts, p)
+	}
+	return parts
 }
 
 func (f forward) compose(widget app.ProvidesMessage) error {
@@ -229,6 +265,7 @@ func (f forward) compose(widget app.ProvidesMessage) error {
 		fetchBodyPart(part, func(reader io.Reader) {
 			buf := new(bytes.Buffer)
 			scanner := bufio.NewScanner(reader)
+			scanner.Buffer(nil, math.MaxInt)
 			for scanner.Scan() {
 				buf.WriteString(scanner.Text() + "\n")
 			}
@@ -253,11 +290,7 @@ func (f forward) compose(widget app.ProvidesMessage) error {
 			// add attachments
 			if f.AttachAll {
 				var mu sync.Mutex
-				parts := lib.FindAllNonMultipart(msg.BodyStructure, nil, nil)
-				for _, p := range parts {
-					if lib.EqualParts(p, part) {
-						continue
-					}
+				for _, p := range attachedParts(msg.BodyStructure, part) {
 					bs, err := msg.BodyStructure.PartAtIndex(p)
 					if err != nil {
 						log.Errorf("cannot get PartAtIndex %v: %v", p, err)

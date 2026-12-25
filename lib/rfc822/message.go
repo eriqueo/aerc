@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"regexp"
 	"strings"
@@ -440,6 +441,7 @@ func MessageHeaders(raw RawMessage) (*models.MessageInfo, error) {
 func NewCRLFReader(r io.Reader) io.Reader {
 	var buf bytes.Buffer
 	scanner := bufio.NewScanner(r)
+	scanner.Buffer(nil, math.MaxInt) // the default limit cuts the message off
 	for scanner.Scan() {
 		buf.WriteString(scanner.Text() + "\r\n")
 	}

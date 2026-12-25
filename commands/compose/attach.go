@@ -88,6 +88,10 @@ func (a Attach) addPath(path string) error {
 		}
 	}
 
+	if len(attachments) == 0 {
+		return fmt.Errorf("nothing attached, no such file: %s", path)
+	}
+
 	composer, _ := app.SelectedTabContent().(*app.Composer)
 	for _, attach := range attachments {
 		log.Debugf("attaching '%s'", attach)

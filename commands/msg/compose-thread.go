@@ -60,7 +60,7 @@ func (c composeThread) Execute([]string) error {
 				strategy := types.Refuse
 				err = (reply{}).compose([]string{"reply"}, source, &strategy)
 			} else {
-				err = (forward{}).compose(source)
+				err = (forward{AttachAll: true}).compose(source)
 			}
 			if err != nil {
 				app.PushError(fmt.Sprintf("compose-thread: %v", err))

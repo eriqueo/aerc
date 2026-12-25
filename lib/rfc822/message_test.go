@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -186,5 +187,13 @@ func (m *mockRawMessage) UID() models.UID                   { return "" }
 func die(err error) {
 	if err != nil {
 		panic(err)
+	}
+}
+
+func TestCRLFReaderKeepsLongLines(t *testing.T) {
+	line := strings.Repeat("x", 100_000)
+	got, err := io.ReadAll(NewCRLFReader(strings.NewReader(line + "\nafter\n")))
+	if err != nil || string(got) != line+"\r\nafter\r\n" {
+		t.Fatalf("read %d bytes (%v), want all %d", len(got), err, len(line)+9)
 	}
 }

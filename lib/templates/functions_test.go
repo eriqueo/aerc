@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -157,4 +158,9 @@ func TestTemplates_Tail(t *testing.T) {
 		out := tail(c.tail, c.input)
 		assert.Equal(t, c.output, out)
 	}
+}
+
+func TestTemplates_QuoteKeepsLongLines(t *testing.T) {
+	message := strings.Repeat("x", 100_000) + "\nafter\n"
+	assert.Equal(t, message, trimSignature(message+"-- \nBob\n"))
 }
