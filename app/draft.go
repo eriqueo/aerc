@@ -219,8 +219,13 @@ func (c *Composer) checkDraftIsWritable() {
 	}
 	if err != nil {
 		c.draftFailed = true
-		PushNotice(fmt.Sprintf("What you type is no longer saved: %v. "+
-			"Keep a copy elsewhere before you close aerc", err))
+		// Only the beginning is visible below an editor.
+		var path *os.PathError
+		if errors.As(err, &path) {
+			err = path.Err
+		}
+		PushNotice(fmt.Sprintf("What you type is NOT saved any more (%v). "+
+			"Save it elsewhere before you close aerc.", err))
 	}
 }
 
