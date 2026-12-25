@@ -313,6 +313,11 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 		store.directoryContentsLoaded = true
 		store.listReplaced(previous)
 	case *types.DirectoryThreaded:
+		if msg.Partial && len(store.uids) > 0 && store.cursorHint != cursorFirst {
+			// Do not shrink the list that is on screen for a moment, the
+			// cursor could be anywhere in it.
+			return
+		}
 		if store.builder == nil {
 			store.builder = NewThreadBuilder(store.iterFactory,
 				store.ui().ThreadingBySubject)
@@ -344,7 +349,9 @@ func (store *MessageStore) Update(msg types.WorkerMessage) {
 
 		store.Messages = newMap
 		update = true
-		store.directoryContentsLoaded = true
+		if !msg.Partial {
+			store.directoryContentsLoaded = true
+		}
 		store.listReplaced(previous)
 	case *types.MessageInfo:
 		infoUpdated := msg.Info.Envelope != nil || msg.Info.Error != nil

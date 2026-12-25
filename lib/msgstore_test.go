@@ -245,3 +245,30 @@ func TestOldReplyDoesNotEndLoading(t *testing.T) {
 		t.Fatal("the list still looks incomplete")
 	}
 }
+
+func TestPartialListOnlyFillsAnEmptyList(t *testing.T) {
+	partial := func() *types.DirectoryThreaded {
+		msg := threaded(conversation("a"), conversation("b"))
+		msg.Partial = true
+		return msg
+	}
+	store := testStore(t, config.UIConfig{ThreadingEnabled: true})
+	store.Update(partial())
+	checkUids(t, store, "a", "b")
+	store.Select("b")
+	store.Update(threaded(conversation("a"), conversation("b"),
+		conversation("c"), conversation("d")))
+	checkSelected(t, store, "b")
+
+	// a refresh while the cursor is further down
+	store.Select("d")
+	store.Update(partial())
+	checkUids(t, store, "a", "b", "c", "d")
+	checkSelected(t, store, "d")
+
+	// back to the top, as after clearing a filter
+	store.FirstOnUpdate()
+	store.Update(partial())
+	checkUids(t, store, "a", "b")
+	checkSelected(t, store, "a")
+}

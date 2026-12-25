@@ -50,6 +50,7 @@ type worker struct {
 	db                  *notmuch.DB
 	setupErr            error
 	currentSortCriteria []*types.SortCriterion
+	pendingCounts       []dirCount
 	watcher             watchers.FSWatcher
 	watcherDebounce     *time.Timer
 	capabilities        *models.Capabilities
@@ -80,27 +81,23 @@ func NewWorker(w *types.Worker) (types.Backend, error) {
 
 // Run starts the worker's message handling loop.
 func (w *worker) Run() {
+	ready := make(chan struct{})
+	close(ready)
 	for {
+		var counting chan struct{}
+		if len(w.pendingCounts) > 0 {
+			counting = ready
+		}
 		select {
 		case action := <-w.w.Actions():
-			msg := w.w.ProcessAction(action)
-			err := w.handleMessage(msg)
-			switch {
-			case errors.Is(err, errUnsupported):
-				w.w.PostMessage(&types.Unsupported{
-					Message: types.RespondTo(msg),
-				}, nil)
-				w.w.Errorf("ProcessAction(%T) unsupported: %v", msg, err)
-			case errors.Is(err, context.Canceled):
-				w.w.PostMessage(&types.Cancelled{
-					Message: types.RespondTo(msg),
-				}, nil)
-			case err != nil:
-				w.w.PostMessage(&types.Error{
-					Message: types.RespondTo(msg),
-					Error:   err,
-				}, nil)
-				w.w.Errorf("ProcessAction(%T) failure: %v", msg, err)
+			w.handleAction(action)
+		case <-counting:
+			// user actions go first
+			select {
+			case action := <-w.w.Actions():
+				w.handleAction(action)
+			default:
+				w.countPendingDirs()
 			}
 		case <-w.nmStateChange:
 			err := w.handleNotmuchEvent()
@@ -117,6 +114,28 @@ func (w *worker) Run() {
 				w.nmStateChange <- true
 			})
 		}
+	}
+}
+
+func (w *worker) handleAction(action types.WorkerMessage) {
+	msg := w.w.ProcessAction(action)
+	err := w.handleMessage(msg)
+	switch {
+	case errors.Is(err, errUnsupported):
+		w.w.PostMessage(&types.Unsupported{
+			Message: types.RespondTo(msg),
+		}, nil)
+		w.w.Errorf("ProcessAction(%T) unsupported: %v", msg, err)
+	case errors.Is(err, context.Canceled):
+		w.w.PostMessage(&types.Cancelled{
+			Message: types.RespondTo(msg),
+		}, nil)
+	case err != nil:
+		w.w.PostMessage(&types.Error{
+			Message: types.RespondTo(msg),
+			Error:   err,
+		}, nil)
+		w.w.Errorf("ProcessAction(%T) failure: %v", msg, err)
 	}
 }
 
@@ -411,13 +430,14 @@ func (w *worker) handleOpenDirectory(msg *types.OpenDirectory) error {
 	w.query = q
 	w.currentQueryName = msg.Directory
 
+	info := w.getDirectoryInfo(msg.Directory, w.query)
 	w.w.PostMessage(&types.DirectoryInfo{
-		Info:    w.getDirectoryInfo(msg.Directory, w.query),
+		Info:    info,
 		Message: types.RespondTo(msg),
 	}, nil)
 	if !exists {
 		w.w.PostMessage(&types.DirectoryInfo{
-			Info:    w.getDirectoryInfo(msg.Directory, w.query),
+			Info:    info,
 			Message: types.RespondTo(msg),
 		}, nil)
 	}
@@ -706,6 +726,35 @@ func (w *worker) emitDirectoryContents(parent types.WorkerMessage) error {
 	return nil
 }
 
+// emitFirstThreads sends the top of a long list, so that there is something to
+// read while the worker is busy with the rest. The headers cannot be requested
+// before that is done, send them along.
+func (w *worker) emitFirstThreads(parent types.WorkerMessage, threads []*types.Thread) {
+	const screen = 60
+	var uids []models.UID
+	for i := len(threads) - 1; i >= 0 && len(uids) < screen; i-- {
+		_ = threads[i].Walk(func(t *types.Thread, _ int, _ error) error {
+			uids = append(uids, t.Uid)
+			return nil
+		})
+	}
+	// the threads belong to the UI after this
+	w.w.PostMessage(&types.DirectoryThreaded{
+		Message: types.RespondTo(parent),
+		Threads: threads,
+		Partial: true,
+	}, nil)
+	for _, uid := range uids[:min(screen, len(uids))] {
+		m, err := w.msgFromUid(uid)
+		if err == nil {
+			err = w.emitMessageInfo(m, nil)
+		}
+		if err != nil {
+			w.w.Errorf("could not get message: %v", err)
+		}
+	}
+}
+
 func (w *worker) emitDirectoryThreaded(parent types.WorkerMessage) error {
 	query, typed := w.query, w.query
 	ctx := context.Background()
@@ -732,7 +781,11 @@ func (w *worker) emitDirectoryThreaded(parent types.WorkerMessage) error {
 			infos = append(infos, notmuch.SortInfo(msg, criteria))
 		}
 	}
-	threads, err := w.db.ThreadsFromQuery(ctx, query, threadContext, collect)
+	var first func([]*types.Thread)
+	if sorted {
+		first = func(threads []*types.Thread) { w.emitFirstThreads(parent, threads) }
+	}
+	threads, err := w.db.ThreadsFromQuery(ctx, query, threadContext, collect, first)
 	if err != nil {
 		return queryError(typed, err)
 	}

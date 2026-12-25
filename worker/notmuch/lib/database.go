@@ -208,10 +208,15 @@ func (db *DB) SortInfosFromQuery(
 	return infos, nil
 }
 
+// enough to fill any screen
+const firstThreads = 100
+
 // ThreadsFromQuery returns the threads that match the query, from the oldest to
-// the newest. If collect is set, it is called with every matching message.
+// the newest. If collect is set, it is called with every matching message. If
+// first is set, it is called with the newest threads as soon as they are known,
+// unless that is all of them.
 func (db *DB) ThreadsFromQuery(ctx context.Context, q string, entireThread bool,
-	collect func(*notmuch.Message),
+	collect func(*notmuch.Message), first func([]*types.Thread),
 ) ([]*types.Thread, error) {
 	query, err := db.newQuery(q)
 	if err != nil {
@@ -235,6 +240,11 @@ func (db *DB) ThreadsFromQuery(ctx context.Context, q string, entireThread bool,
 		case <-ctx.Done():
 			return nil, context.Canceled
 		default:
+			if len(res) == firstThreads && first != nil {
+				newest := slices.Clone(res)
+				slices.Reverse(newest)
+				first(newest)
+			}
 			thread := threads.Thread()
 			tlm := thread.TopLevelMessages()
 			root := db.makeThread(nil, &tlm, entireThread, collect)

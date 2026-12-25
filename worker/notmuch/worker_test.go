@@ -189,7 +189,7 @@ func TestChangeRefetchesOnlyTheOpenFolder(t *testing.T) {
 	w.query = "tag:new"
 	w.currentQueryName = "DO"
 	w.nameQueryMap = map[string]string{
-		"DO": "tag:new", "do": "tag:new", "state:do": "tag:new",
+		"DO": "tag:new", "do": "tag:new", "state:do": "tag:new", "none": "tag:none",
 	}
 	got, err := messages(w, w.updateDirCounts)
 	if err != nil {
@@ -201,7 +201,65 @@ func TestChangeRefetchesOnlyTheOpenFolder(t *testing.T) {
 			refetched = append(refetched, msg.Info.Name)
 		}
 	}
-	if !reflect.DeepEqual(refetched, []string{"DO"}) {
-		t.Fatalf("refetched %q, want only the open folder", refetched)
+	if !reflect.DeepEqual(refetched, []string{"DO"}) || len(got) != 1 {
+		t.Fatalf("refetched %q, sent %d counts; want only the open folder",
+			refetched, len(got))
+	}
+
+	// the other folders follow when the worker is idle
+	counts := map[string]int{}
+	for range 10 {
+		got, _ := messages(w, func() error { w.countPendingDirs(); return nil })
+		for _, msg := range got {
+			info := msg.(*types.DirectoryInfo)
+			if info.Refetch {
+				t.Fatalf("%s: background count refetches the list", info.Info.Name)
+			}
+			counts[info.Info.Name] = info.Info.Exists
+		}
+		if len(w.pendingCounts) == 0 {
+			break
+		}
+	}
+	if want := map[string]int{"do": 5, "state:do": 5, "none": 0}; !reflect.DeepEqual(counts, want) {
+		t.Fatalf("counts = %v, want %v", counts, want)
+	}
+}
+
+func TestLongListStartsWithNewestThreads(t *testing.T) {
+	var mails []mailFile
+	for i := range 130 {
+		mails = append(mails, mailFile{
+			fmt.Sprintf("m%03d", i), "Bob <bob@test.example>", "Doors", 1 + i/10, "",
+		})
+	}
+	w := testWorker(t, mails...)
+	var got []types.WorkerMessage
+	done := make(chan error, 1)
+	go func() {
+		done <- w.handleFetchDirectoryThreaded(&types.FetchDirectoryThreaded{
+			Context: context.Background(), SortCriteria: criterion(types.SortDate, true),
+		})
+	}()
+	for finished := false; !finished; {
+		msg := <-types.WorkerMessages
+		got = append(got, msg)
+		_, finished = msg.(*types.Done)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	first, ok := got[0].(*types.DirectoryThreaded)
+	if !ok || !first.Partial || len(first.Threads) != 100 {
+		t.Fatalf("first reply is %T, want the 100 newest threads", got[0])
+	}
+	// the top row has its headers before the complete list is there
+	top := first.Threads[99].Uid
+	if info, ok := got[1].(*types.MessageInfo); !ok || info.Info.Uid != top {
+		t.Fatalf("second reply is not the header of %q", top)
+	}
+	full, ok := got[len(got)-2].(*types.DirectoryThreaded)
+	if !ok || full.Partial || len(full.Threads) != 130 || full.Threads[129].Uid != top {
+		t.Fatal("the complete list did not follow")
 	}
 }

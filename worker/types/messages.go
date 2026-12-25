@@ -129,6 +129,9 @@ type SearchDirectory struct {
 type DirectoryThreaded struct {
 	Message
 	Threads []*Thread
+	// Partial is set if these are only the newest threads and the complete
+	// list follows.
+	Partial bool
 }
 
 type CreateDirectory struct {
