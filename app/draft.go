@@ -616,7 +616,7 @@ func recoverComposer(entry *spool.Entry) (*Composer, error) {
 	c.updateGrid()
 	c.saveDraft()
 	openDrafts.add(c)
-	mode.NoQuit()
+	mode.NoQuit(mode.Draft)
 	return c, nil
 }
 

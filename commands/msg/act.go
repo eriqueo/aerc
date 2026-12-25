@@ -90,6 +90,10 @@ type actionQueue struct {
 
 var queue actionQueue
 
+func init() {
+	mode.CanUndo = func() bool { return len(queue.undoable) > 0 }
+}
+
 func (a Act) Execute(args []string) error {
 	h := newHelper()
 	store, err := h.store()
@@ -300,7 +304,7 @@ func (q *actionQueue) add(a *action) error {
 	}
 	// A running action finishes on its own if aerc quits. One that still
 	// waits for its turn would not.
-	mode.NoQuit()
+	mode.NoQuit(mode.Saving)
 	app.PushStatus(fmt.Sprintf("%s: %s", a.label, a.what), 10*time.Second)
 	if a.fetching > 0 {
 		a.fetch(q.next)
@@ -324,7 +328,7 @@ func (q *actionQueue) next() {
 			log.Warnf("action %s: %v", a.id, err)
 		}
 	}
-	mode.NoQuitDone()
+	mode.NoQuitDone(mode.Saving)
 	go func() {
 		defer log.PanicHandler()
 		output, err := "", a.err
@@ -411,7 +415,7 @@ func (q *actionQueue) finish(a *action, output string, err error) {
 func (q *actionQueue) drop(i int) {
 	a := q.pending[i]
 	q.pending = slices.Delete(q.pending, i, i+1)
-	mode.NoQuitDone()
+	mode.NoQuitDone(mode.Saving)
 	if err := a.entry.Remove(); err != nil {
 		log.Warnf("action %s: %v", a.id, err)
 	}

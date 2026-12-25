@@ -120,7 +120,7 @@ func (b Bounce) Execute(args []string) error {
 		return err
 	}
 
-	mode.NoQuit()
+	mode.NoQuit(mode.Sending)
 
 	marker := store.Marker()
 	marker.ClearVisualMark()
@@ -193,7 +193,7 @@ func (b Bounce) Execute(args []string) error {
 
 	go func() {
 		defer log.PanicHandler()
-		defer mode.NoQuitDone()
+		defer mode.NoQuitDone(mode.Sending)
 
 		var total, success int
 

@@ -148,7 +148,7 @@ func NewComposer(
 	}
 
 	c.saveDraft()
-	mode.NoQuit()
+	mode.NoQuit(mode.Draft)
 
 	return c, nil
 }
@@ -765,7 +765,7 @@ func (c *Composer) Close() {
 		c.editor.Destroy()
 		c.editor = nil
 	}
-	mode.NoQuitDone()
+	mode.NoQuitDone(mode.Draft)
 }
 
 func (c *Composer) Bindings() string {

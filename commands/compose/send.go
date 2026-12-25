@@ -243,7 +243,7 @@ func sendHelper(composer *app.Composer, header *mail.Header, uri *url.URL, domai
 	app.PushStatus("Sending...", 10*time.Second)
 
 	// enter no-quit mode
-	mode.NoQuit()
+	mode.NoQuit(mode.Sending)
 
 	var shouldCopy bool = (len(copyTo) > 0 || copyToReplied) && !strings.HasPrefix(uri.Scheme, "jmap")
 	var copyBuf bytes.Buffer
@@ -295,7 +295,7 @@ func sendHelper(composer *app.Composer, header *mail.Header, uri *url.URL, domai
 		defer log.PanicHandler()
 
 		// leave no-quit mode
-		defer mode.NoQuitDone()
+		defer mode.NoQuitDone(mode.Sending)
 
 		err := <-failCh
 		if err != nil {

@@ -306,9 +306,10 @@ _<aerc-cmd ...>_
 *:quit* [*-f*]++
 *:exit* [*-f*]++
 *:q*    [*-f*]
-	Exits aerc. If a task is being performed that should not be interrupted
-	(like sending a message), a normal quit call might fail. In this case,
-	closing aerc can be forced with the *-f* option.
+	Exits aerc. It asks first if something would be lost: a message that is
+	being sent or is not sent yet, an *:act* command that waits for its
+	turn, or an *:undo* that is still possible. With *-f*, it never asks. An
+	unsent message is opened again at the next start.
 
 *:redraw*
 	Force a full redraw of the screen.
