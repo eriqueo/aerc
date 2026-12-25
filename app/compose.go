@@ -1670,7 +1670,8 @@ func (he *headerEditor) Draw(ctx *ui.Context) {
 	headerStyle := he.uiConfig.GetStyle(config.STYLE_HEADER)
 	ctx.Fill(0, 0, size, ctx.Height(), ' ', defaultStyle)
 	ctx.Printf(0, 0, headerStyle, "%s:", name)
-	he.input.Draw(ctx.Subcontext(size, 0, ctx.Width()-size, 1))
+	// and another one before the next header on the same line
+	he.input.Draw(ctx.Subcontext(size, 0, max(ctx.Width()-size-1, 0), 1))
 }
 
 func (he *headerEditor) MouseEvent(localX int, localY int, event vaxis.Event) {
