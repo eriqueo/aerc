@@ -335,6 +335,13 @@ func lastLine(output string) string {
 
 func (q *actionQueue) finish(a *action, output string, err error) {
 	notice, _ := a.entry.Read("notice")
+	if output = lastLine(output); err != nil && output == "" {
+		output = err.Error()
+		// Maybe the command could not say more.
+		if e := a.entry.Write("check", make([]byte, 4096)); e != nil {
+			output = e.Error()
+		}
+	}
 	if known, _ := a.entry.Read("known"); len(known) > 0 {
 		q.known = append(append(q.known, known...), '\n')
 	}
@@ -356,9 +363,6 @@ func (q *actionQueue) finish(a *action, output string, err error) {
 		return
 	}
 
-	if output = lastLine(output); output == "" {
-		output = err.Error()
-	}
 	if errors.Is(err, spool.ErrUnknown) {
 		// It can be undone or repeated, whatever happened.
 		app.PushNotice(fmt.Sprintf("%s: nobody knows whether it was saved, check it "+

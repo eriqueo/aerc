@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -204,6 +205,10 @@ func (s Send) checkAndSend(composer *app.Composer, header *mail.Header, uri *url
 // sendUnrecorded asks what to do if a crash would bring the draft back as if it
 // had not been sent.
 func sendUnrecorded(reason error, send func()) {
+	var path *os.PathError
+	if errors.As(reason, &path) {
+		reason = path.Err // the path would fill a narrow screen
+	}
 	app.PushNotice(fmt.Sprintf("Not sent yet: aerc cannot record that this mail is "+
 		"on its way (%v). If aerc crashes, the draft may come back although "+
 		"the mail was sent.", reason))
