@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# The fork's gate: vet, Go tests, build, and the compose-thread end-to-end test.
+# Usage: nix develop -c ./check
+set -euo pipefail
+cd "$(dirname "$0")"
+
+for tool in go cc notmuch tmux rg; do
+    if ! command -v "$tool" >/dev/null; then
+        echo "check: $tool not found, run: nix develop -c ./check" >&2
+        exit 1
+    fi
+done
+
+step="setup"
+tmp=$(mktemp -d)
+finish() {
+    status=$?
+    rm -rf "$tmp" || true
+    if [[ $status != 0 ]]; then echo "check: FAILED at: $step" >&2; fi
+    exit "$status"
+}
+trap finish EXIT
+run() {
+    step=$1
+    shift
+    echo "== $step"
+    "$@"
+}
+
+# Keep Go's caches, but hide the user's mail, notmuch and aerc configuration.
+GOCACHE=$(go env GOCACHE) GOMODCACHE=$(go env GOMODCACHE) GOPATH=$(go env GOPATH)
+export GOCACHE GOMODCACHE GOPATH HOME="$tmp/home" TMPDIR="$tmp"
+export NOTMUCH_CONFIG="$tmp/no-notmuch-config"
+unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME MAILDIR NOTMUCH_PROFILE NOTMUCH_DATABASE
+mkdir "$HOME"
+
+# Without the tag, Go silently skips the whole notmuch worker.
+# Upstream's own tests trip these two checks; everything else applies.
+run "vet" go vet -composites=false -unreachable=false -tags notmuch ./...
+run "go test" go test -tags notmuch ./...
+run "build" go build -tags notmuch -o "$tmp/aerc" .
+run "compose-thread end to end" contrib/test-compose-thread "$tmp/aerc"
+echo "check: passed"

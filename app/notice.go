@@ -20,6 +20,9 @@ type notices struct {
 	items []string
 }
 
+// Not part of Aerc, which is copied by value.
+var pendingNotices notices
+
 func (n *notices) push(text string) {
 	n.Lock()
 	n.items = append(n.items, text)
@@ -57,7 +60,7 @@ func (n *notices) lines(width, height int) []string {
 
 func PushNotice(text string) {
 	log.Errorf("%s", text)
-	aerc.notices.push(strings.Join(strings.Fields(text), " "))
+	pendingNotices.push(strings.Join(strings.Fields(text), " "))
 	ui.Invalidate()
 }
 
@@ -84,7 +87,7 @@ func (aerc *Aerc) inEditor() bool {
 
 func (aerc *Aerc) dismissNotice(event vaxis.Key) bool {
 	return event.Matches(vaxis.KeyEsc) && len(aerc.pendingKeys) == 0 &&
-		!aerc.inEditor() && aerc.notices.dismiss()
+		!aerc.inEditor() && pendingNotices.dismiss()
 }
 
 func (aerc *Aerc) drawNotices(ctx *ui.Context) {
@@ -93,7 +96,7 @@ func (aerc *Aerc) drawNotices(ctx *ui.Context) {
 		// Leave the program its screen; only borrow the status line.
 		bottom, height = ctx.Height(), 1
 	}
-	lines := aerc.notices.lines(ctx.Width(), height)
+	lines := pendingNotices.lines(ctx.Width(), height)
 	if len(lines) == 0 || bottom < len(lines) {
 		return
 	}

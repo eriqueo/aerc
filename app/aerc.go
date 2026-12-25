@@ -37,7 +37,6 @@ type Aerc struct {
 	simulating  int
 	statusbar   *ui.Stack
 	statusline  *StatusLine
-	notices     notices
 	pasting     bool
 	pendingKeys []config.KeyStroke
 	prompts     *ui.Stack
